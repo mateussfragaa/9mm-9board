@@ -44,5 +44,4 @@ export const AuthUserSchema = z.object({
 });
 
 export type AuthUser = z.infer<typeof AuthUserSchema>;
-
 export * from './admin.js';

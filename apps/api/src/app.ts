@@ -4,6 +4,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { HealthResponseSchema } from '@9board/shared';
 import type { Env } from './config/env.js';
 import { registerAuditRoutes } from './modules/audit/audit.routes.js';
+import { registerAuthRoutes } from './modules/auth/auth.routes.js';
 import { registerGroupsRoutes } from './modules/groups/groups.routes.js';
 import { registerSettingsRoutes } from './modules/settings/settings.routes.js';
 import { registerUsersRoutes } from './modules/users/users.routes.js';
@@ -16,8 +17,10 @@ export async function buildApp(env: Env): Promise<FastifyInstance> {
     },
   });
 
+  const corsOrigins = Array.from(new Set([env.CORS_ORIGIN, env.WEB_APP_URL]));
+
   await app.register(cors, {
-    origin: env.CORS_ORIGIN,
+    origin: corsOrigins,
     credentials: true,
   });
 
@@ -37,7 +40,6 @@ export async function buildApp(env: Env): Promise<FastifyInstance> {
       message: 'Erro interno do servidor.',
     });
   });
-
   app.get('/health', () => {
     return HealthResponseSchema.parse({
       status: 'ok',
@@ -46,6 +48,7 @@ export async function buildApp(env: Env): Promise<FastifyInstance> {
     });
   });
 
+  registerAuthRoutes(app, env);
   registerUsersRoutes(app, env);
   registerGroupsRoutes(app, env);
   registerSettingsRoutes(app, env);
