@@ -1,13 +1,24 @@
 import { z } from 'zod';
 
-export const USER_ROLES = ['ADMIN', 'GESTOR', 'COLABORADOR'] as const;
-export const UserRoleSchema = z.enum(USER_ROLES);
-export type UserRole = z.infer<typeof UserRoleSchema>;
+// Re-export roles first so their bindings are fully initialised before
+// admin.ts (which depends on them) is evaluated by bundlers like tsx/esbuild.
+export {
+  USER_ROLES,
+  UserRoleSchema,
+  type UserRole,
+  GROUP_MEMBER_ROLES,
+  GroupMemberRoleSchema,
+  type GroupMemberRole,
+} from './roles.js';
+
+// We need the value import for use in AuthUserSchema below.
+import { UserRoleSchema } from './roles.js';
 
 export const BOARD_VIEWS = ['Float', 'Kanban', 'Dashboard', 'Tabela'] as const;
 export type BoardView = (typeof BOARD_VIEWS)[number];
 
 export const ALLOWED_EMAIL_DOMAIN_DEFAULT = '9mm.com.br';
+export const WORKSPACE_NAME_DEFAULT = '9mm';
 
 export const NINEBOARD_THEME = {
   canvas: '#0E1012',
@@ -39,3 +50,4 @@ export const AuthUserSchema = z.object({
 });
 
 export type AuthUser = z.infer<typeof AuthUserSchema>;
+export * from './admin.js';
