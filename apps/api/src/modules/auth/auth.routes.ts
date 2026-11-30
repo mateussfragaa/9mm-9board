@@ -32,8 +32,8 @@ export function registerAuthRoutes(app: FastifyInstance, env: Env): void {
 
       reply.setCookie(OAUTH_STATE_COOKIE_NAME, state, {
         httpOnly: true,
-        sameSite: 'lax',
-        secure: isProd,
+        sameSite: 'none',
+        secure: true,
         path: '/auth/slack',
         maxAge: OAUTH_STATE_TTL_SECONDS,
       });
@@ -105,8 +105,8 @@ export function registerAuthRoutes(app: FastifyInstance, env: Env): void {
 
       reply.setCookie(SESSION_COOKIE_NAME, rawToken, {
         httpOnly: true,
-        sameSite: 'lax',
-        secure: isProd,
+        sameSite: 'none',
+        secure: true,
         path: '/',
         expires: expiresAt,
       });
