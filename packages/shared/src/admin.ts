@@ -1,10 +1,16 @@
 import { z } from 'zod';
-import {
-  GroupMemberRoleSchema,
-  UserRoleSchema,
-  type GroupMemberRole,
-  type UserRole,
-} from './index.js';
+
+// Role schemas are defined inline to avoid a cross-file const reference that
+// causes a TDZ ReferenceError when bundlers (tsx / esbuild) flatten barrel
+// exports. The canonical values still live in roles.ts and are re-exported
+// from index.ts for external consumers.
+const USER_ROLES = ['ADMIN', 'GESTOR', 'COLABORADOR'] as const;
+const UserRoleSchema = z.enum(USER_ROLES);
+type UserRole = z.infer<typeof UserRoleSchema>;
+
+const GROUP_MEMBER_ROLES = ['LEADER', 'MEMBER'] as const;
+const GroupMemberRoleSchema = z.enum(GROUP_MEMBER_ROLES);
+type GroupMemberRole = z.infer<typeof GroupMemberRoleSchema>;
 
 const optionalBooleanQuery = z.preprocess((value) => {
   if (value === 'true' || value === true) return true;
