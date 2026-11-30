@@ -1,0 +1,26 @@
+name: 9board-local
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: 9board-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-nineboard}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nineboard_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-nineboard}
+    ports:
+      - '${POSTGRES_PORT:-5432}:5432'
+    volumes:
+      - nineboard_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        ['CMD-SHELL', 'pg_isready -U $${POSTGRES_USER:-nineboard} -d $${POSTGRES_DB:-nineboard}']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  nineboard_pgdata:
+    name: 9board_pgdata

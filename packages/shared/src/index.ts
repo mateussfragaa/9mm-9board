@@ -1,0 +1,27 @@
+import { z } from 'zod';
+
+export const USER_ROLES = ['ADMIN', 'GESTOR', 'COLABORADOR'] as const;
+export const UserRoleSchema = z.enum(USER_ROLES);
+export type UserRole = z.infer<typeof UserRoleSchema>;
+
+export const BOARD_VIEWS = ['Float', 'Kanban', 'Dashboard', 'Tabela'] as const;
+export type BoardView = (typeof BOARD_VIEWS)[number];
+
+export const ALLOWED_EMAIL_DOMAIN_DEFAULT = '9mm.com.br';
+
+export const NINEBOARD_THEME = {
+  canvas: '#0E1012',
+  surface: '#16181A',
+  surfaceElevated: '#1D2024',
+  border: '#26292E',
+  accent: '#FACC15',
+  accentHover: '#EAB308',
+} as const;
+
+export const HealthResponseSchema = z.object({
+  status: z.literal('ok'),
+  service: z.string(),
+  timestamp: z.string().datetime(),
+});
+
+export type HealthResponse = z.infer<typeof HealthResponseSchema>;
