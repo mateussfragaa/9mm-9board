@@ -25,3 +25,17 @@ export const HealthResponseSchema = z.object({
 });
 
 export type HealthResponse = z.infer<typeof HealthResponseSchema>;
+
+export const AuthUserSchema = z.object({
+  id: z.string(),
+  email: z.string().email(),
+  name: z.string(),
+  avatarUrl: z.string().nullable(),
+  slackUserId: z.string().nullable(),
+  role: UserRoleSchema,
+  isActive: z.boolean(),
+  lastLoginAt: z.string().datetime().nullable(),
+  createdAt: z.string().datetime(),
+});
+
+export type AuthUser = z.infer<typeof AuthUserSchema>;
