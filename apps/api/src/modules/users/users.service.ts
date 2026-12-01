@@ -1,4 +1,10 @@
-import type { AdminUser, CreateUserBody, ListUsersQuery, UpdateUserBody } from '@9board/shared';
+import type {
+  AdminUser,
+  BoardUserSummary,
+  CreateUserBody,
+  ListUsersQuery,
+  UpdateUserBody,
+} from '@9board/shared';
 import type { Prisma } from '@prisma/client';
 import type { Env } from '../../config/env.js';
 import { prisma } from '../../lib/prisma.js';
@@ -73,6 +79,19 @@ function isEmailDomainAllowed(email: string, allowedDomains: string[]): boolean 
   if (atIndex === -1) return false;
   const domain = email.slice(atIndex + 1).toLowerCase();
   return allowedDomains.includes(domain);
+}
+
+export async function listActiveWorkspaceUsers(): Promise<BoardUserSummary[]> {
+  return prisma.user.findMany({
+    where: { isActive: true },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      avatarUrl: true,
+    },
+    orderBy: [{ name: 'asc' }],
+  });
 }
 
 export async function listUsers(query: ListUsersQuery): Promise<AdminUser[]> {

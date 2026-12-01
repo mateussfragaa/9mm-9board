@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { Env } from '../../config/env.js';
 import { requireAuth, requireRole } from '../../shared/auth/guards.js';
 import { getRequestContext, parseOrBadRequest } from '../../shared/http/validation.js';
-import { createUser, listUsers, updateUser } from './users.service.js';
+import { createUser, listActiveWorkspaceUsers, listUsers, updateUser } from './users.service.js';
 
 const UserIdParamsSchema = z.object({
   id: z.string().trim().min(1),
@@ -12,6 +12,11 @@ const UserIdParamsSchema = z.object({
 
 export function registerUsersRoutes(app: FastifyInstance, env: Env): void {
   const adminGuard = [requireAuth(env), requireRole('ADMIN')];
+
+  app.get('/users', { preHandler: [requireAuth(env)] }, async (_request, reply) => {
+    const users = await listActiveWorkspaceUsers();
+    return reply.send({ users });
+  });
 
   app.get('/admin/users', { preHandler: adminGuard }, async (request, reply) => {
     const query = await parseOrBadRequest(ListUsersQuerySchema, request.query, reply);

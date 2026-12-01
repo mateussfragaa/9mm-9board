@@ -1,0 +1,291 @@
+import {
+  JOB_PRIORITY_META,
+  JOB_STATUS_META,
+  JOB_STATUSES,
+  type BoardDetail,
+  type JobItem,
+  type JobPriority,
+  type JobStatus,
+} from '@9board/shared';
+
+export const BOARD_PALETTE_COLORS = [
+  '#FACC15',
+  '#6366F1',
+  '#3B82F6',
+  '#00C875',
+  '#FDAB3D',
+  '#A25DDC',
+  '#E2445C',
+  '#0086C0',
+  '#EC4899',
+  '#14B8A6',
+] as const;
+
+export const GROUP_PALETTE_COLORS = [
+  '#579BFC',
+  '#FDAB3D',
+  '#00C875',
+  '#A25DDC',
+  '#E2445C',
+  '#FACC15',
+  '#0086C0',
+  '#FF642E',
+  '#EC4899',
+  '#64748B',
+] as const;
+
+export type GroupByMode = 'group' | 'status' | 'priority' | 'assignee';
+
+export interface BoardFiltersState {
+  search: string;
+  status: JobStatus | 'ALL';
+  priority: JobPriority | 'ALL';
+  /** 'ALL', 'UNASSIGNED', or a user ID */
+  assigneeId: string;
+}
+
+export const INITIAL_BOARD_FILTERS: BoardFiltersState = {
+  search: '',
+  status: 'ALL',
+  priority: 'ALL',
+  assigneeId: 'ALL',
+};
+
+export interface TableSectionView {
+  id: string;
+  title: string;
+  color: string;
+  isCollapsed: boolean;
+  isRealGroup: boolean;
+  jobs: JobItem[];
+}
+
+export function hasActiveFilters(filters: BoardFiltersState): boolean {
+  return (
+    filters.search.trim().length > 0 ||
+    filters.status !== 'ALL' ||
+    filters.priority !== 'ALL' ||
+    filters.assigneeId !== 'ALL'
+  );
+}
+
+export function getUserInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  const first = parts[0];
+  const last = parts[parts.length - 1];
+  if (!first) return '?';
+  if (!last || parts.length === 1) {
+    return first.slice(0, 2).toUpperCase();
+  }
+  return `${first[0] ?? ''}${last[0] ?? ''}`.toUpperCase();
+}
+
+const AVATAR_TONES = [
+  '#3B82F6',
+  '#A25DDC',
+  '#00C875',
+  '#FDAB3D',
+  '#E2445C',
+  '#0086C0',
+  '#14B8A6',
+  '#EC4899',
+] as const;
+
+export function getAvatarAccentColor(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  return AVATAR_TONES[hash % AVATAR_TONES.length] ?? '#3B82F6';
+}
+
+/**
+ * Extracts a safe YYYY-MM-DD calendar date key from an ISO datetime string.
+ * Uses the UTC date part when stored with noon UTC (T12:00:00Z), or local date part otherwise.
+ */
+export function extractDateKey(isoString: string | null): string | null {
+  if (!isoString) return null;
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(isoString);
+  if (match?.[1]) {
+    return match[1];
+  }
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return null;
+  const year = String(date.getFullYear());
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function getTodayDateKey(): string {
+  const now = new Date();
+  const year = String(now.getFullYear());
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function addDaysDateKey(days: number): string {
+  const now = new Date();
+  now.setDate(now.getDate() + days);
+  const year = String(now.getFullYear());
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function formatDueDateShort(isoString: string | null): string {
+  const key = extractDateKey(isoString);
+  if (!key) return '';
+  const [, month, day] = key.split('-');
+  if (!month || !day) return '';
+  return `${day}/${month}`;
+}
+
+export function toDueDateIso(dateKey: string): string {
+  return `${dateKey}T12:00:00.000Z`;
+}
+
+export type DueDateState = 'none' | 'overdue' | 'today' | 'upcoming' | 'completed';
+
+export function getDueDateState(isoString: string | null, isCompleted: boolean): DueDateState {
+  const key = extractDateKey(isoString);
+  if (!key) return 'none';
+  if (isCompleted) return 'completed';
+  const todayKey = getTodayDateKey();
+  if (key < todayKey) return 'overdue';
+  if (key === todayKey) return 'today';
+  return 'upcoming';
+}
+
+export function matchesJobFilters(job: JobItem, filters: BoardFiltersState): boolean {
+  const query = filters.search.trim().toLowerCase();
+  if (query.length > 0 && !job.title.toLowerCase().includes(query)) {
+    return false;
+  }
+  if (filters.status !== 'ALL' && job.status !== filters.status) {
+    return false;
+  }
+  if (filters.priority !== 'ALL' && job.priority !== filters.priority) {
+    return false;
+  }
+  if (filters.assigneeId === 'UNASSIGNED') {
+    if (job.assigneeId !== null) return false;
+  } else if (filters.assigneeId !== 'ALL' && job.assigneeId !== filters.assigneeId) {
+    return false;
+  }
+  return true;
+}
+
+const PRIORITY_DISPLAY_ORDER: JobPriority[] = ['URGENT', 'HIGH', 'MEDIUM', 'LOW'];
+
+export function buildBoardSections(
+  board: BoardDetail,
+  filters: BoardFiltersState,
+  groupBy: GroupByMode,
+  virtualCollapsedMap: Record<string, boolean>,
+): TableSectionView[] {
+  if (groupBy === 'group') {
+    return board.groups.map((group) => ({
+      id: group.id,
+      title: group.name,
+      color: group.color,
+      isCollapsed: group.isCollapsed,
+      isRealGroup: true,
+      jobs: group.jobs.filter((job) => matchesJobFilters(job, filters)),
+    }));
+  }
+
+  const filteredJobs = board.groups.flatMap((group) =>
+    group.jobs.filter((job) => matchesJobFilters(job, filters)),
+  );
+
+  if (groupBy === 'status') {
+    return JOB_STATUSES.map((status) => {
+      const jobs = filteredJobs.filter((job) => job.status === status);
+      const meta = JOB_STATUS_META[status];
+      return {
+        id: `status:${status}`,
+        title: meta.label,
+        color: meta.color,
+        isCollapsed: Boolean(virtualCollapsedMap[`status:${status}`]),
+        isRealGroup: false,
+        jobs,
+      };
+    }).filter((section) => section.jobs.length > 0);
+  }
+
+  if (groupBy === 'priority') {
+    return PRIORITY_DISPLAY_ORDER.map((priority) => {
+      const jobs = filteredJobs.filter((job) => job.priority === priority);
+      const meta = JOB_PRIORITY_META[priority];
+      return {
+        id: `priority:${priority}`,
+        title: meta.label,
+        color: meta.color,
+        isCollapsed: Boolean(virtualCollapsedMap[`priority:${priority}`]),
+        isRealGroup: false,
+        jobs,
+      };
+    }).filter((section) => section.jobs.length > 0);
+  }
+
+  // groupBy === 'assignee'
+  const byAssignee = new Map<string, { name: string; color: string; jobs: JobItem[] }>();
+  const unassignedJobs: JobItem[] = [];
+
+  for (const job of filteredJobs) {
+    if (!job.assignee) {
+      unassignedJobs.push(job);
+      continue;
+    }
+    const existing = byAssignee.get(job.assignee.id);
+    if (existing) {
+      existing.jobs.push(job);
+    } else {
+      byAssignee.set(job.assignee.id, {
+        name: job.assignee.name,
+        color: getAvatarAccentColor(job.assignee.id),
+        jobs: [job],
+      });
+    }
+  }
+
+  const sections: TableSectionView[] = Array.from(byAssignee.entries())
+    .sort(([, a], [, b]) => a.name.localeCompare(b.name, 'pt-BR'))
+    .map(([userId, entry]) => {
+      const sectionId = `assignee:${userId}`;
+      return {
+        id: sectionId,
+        title: entry.name,
+        color: entry.color,
+        isCollapsed: Boolean(virtualCollapsedMap[sectionId]),
+        isRealGroup: false,
+        jobs: entry.jobs,
+      };
+    });
+
+  if (unassignedJobs.length > 0) {
+    sections.push({
+      id: 'assignee:unassigned',
+      title: 'Sem responsável',
+      color: '#64748B',
+      isCollapsed: Boolean(virtualCollapsedMap['assignee:unassigned']),
+      isRealGroup: false,
+      jobs: unassignedJobs,
+    });
+  }
+
+  return sections;
+}
+
+export function getContrastingTextColor(hexColor: string): string {
+  const clean = hexColor.replace('#', '');
+  if (clean.length !== 6) return '#FFFFFF';
+  const r = Number.parseInt(clean.slice(0, 2), 16);
+  const g = Number.parseInt(clean.slice(2, 4), 16);
+  const b = Number.parseInt(clean.slice(4, 6), 16);
+  // Relative luminance heuristic
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance > 0.68 ? '#0E1012' : '#FFFFFF';
+}

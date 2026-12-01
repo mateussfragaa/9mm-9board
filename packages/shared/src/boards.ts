@@ -404,6 +404,11 @@ export const ListBoardsResponseSchema = z.object({
 });
 export type ListBoardsResponse = z.infer<typeof ListBoardsResponseSchema>;
 
+export const ListWorkspaceUsersResponseSchema = z.object({
+  users: z.array(BoardUserSummarySchema),
+});
+export type ListWorkspaceUsersResponse = z.infer<typeof ListWorkspaceUsersResponseSchema>;
+
 export const BoardSummaryResponseSchema = z.object({
   board: BoardSummarySchema,
 });
