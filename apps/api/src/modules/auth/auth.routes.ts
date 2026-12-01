@@ -24,6 +24,17 @@ const SlackCallbackQuerySchema = z.object({
 
 export function registerAuthRoutes(app: FastifyInstance, env: Env): void {
   const isProd = env.NODE_ENV === 'production';
+  const slackRedirectHost = new URL(env.SLACK_REDIRECT_URI).hostname;
+  const webAppHost = new URL(env.WEB_APP_URL).hostname;
+  const isCrossSiteTunnel =
+    !isProd &&
+    (slackRedirectHost !== webAppHost || env.SLACK_REDIRECT_URI.includes('trycloudflare.com'));
+
+  const baseCookieOptions = {
+    httpOnly: true,
+    sameSite: isCrossSiteTunnel ? ('none' as const) : ('lax' as const),
+    secure: isProd || isCrossSiteTunnel,
+  };
 
   app.get('/auth/slack/login', async (_request, reply) => {
     try {
@@ -31,9 +42,7 @@ export function registerAuthRoutes(app: FastifyInstance, env: Env): void {
       const authorizeUrl = buildSlackAuthorizeUrl(env, state);
 
       reply.setCookie(OAUTH_STATE_COOKIE_NAME, state, {
-        httpOnly: true,
-        sameSite: 'none',
-        secure: true,
+        ...baseCookieOptions,
         path: '/auth/slack',
         maxAge: OAUTH_STATE_TTL_SECONDS,
       });
@@ -76,7 +85,10 @@ export function registerAuthRoutes(app: FastifyInstance, env: Env): void {
     const { code, state, error: oauthError } = parsedQuery.data;
     const expectedState = request.cookies[OAUTH_STATE_COOKIE_NAME];
 
-    reply.clearCookie(OAUTH_STATE_COOKIE_NAME, { path: '/auth/slack' });
+    reply.clearCookie(OAUTH_STATE_COOKIE_NAME, {
+      ...baseCookieOptions,
+      path: '/auth/slack',
+    });
 
     if (oauthError) {
       return await sendCallbackError(
@@ -104,9 +116,7 @@ export function registerAuthRoutes(app: FastifyInstance, env: Env): void {
       });
 
       reply.setCookie(SESSION_COOKIE_NAME, rawToken, {
-        httpOnly: true,
-        sameSite: 'none',
-        secure: true,
+        ...baseCookieOptions,
         path: '/',
         expires: expiresAt,
       });
@@ -139,7 +149,10 @@ export function registerAuthRoutes(app: FastifyInstance, env: Env): void {
       });
     }
 
-    reply.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
+    reply.clearCookie(SESSION_COOKIE_NAME, {
+      ...baseCookieOptions,
+      path: '/',
+    });
     return await reply.status(200).send({ ok: true });
   });
 }
