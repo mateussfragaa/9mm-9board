@@ -23,6 +23,7 @@ interface BoardGroupSectionProps {
   expandedJobIds: Set<string>;
   selectedJobIds: Set<string>;
   isDndEnabled: boolean;
+  canManageStructure: boolean;
   quickAddInputRef?: ((el: HTMLInputElement | null) => void) | undefined;
   onToggleCollapse: (section: TableSectionView) => void;
   onUpdateGroup: (groupId: string, patch: { name?: string; color?: string }) => void;
@@ -45,6 +46,7 @@ export function BoardGroupSection({
   expandedJobIds,
   selectedJobIds,
   isDndEnabled,
+  canManageStructure,
   quickAddInputRef,
   onToggleCollapse,
   onUpdateGroup,
@@ -231,7 +233,7 @@ export function BoardGroupSection({
             )}
           </button>
 
-          {section.isRealGroup ? (
+          {section.isRealGroup && canManageStructure ? (
             <>
               <button
                 ref={colorBtnRef}
@@ -289,7 +291,7 @@ export function BoardGroupSection({
             />
           )}
 
-          {isEditingTitle ? (
+          {canManageStructure && isEditingTitle ? (
             <input
               type="text"
               autoFocus
@@ -301,7 +303,7 @@ export function BoardGroupSection({
               onKeyDown={handleTitleKeyDown}
               className="rounded-md border border-[#FACC15] bg-[#0E1012] px-2 py-0.5 text-sm font-bold text-[#F3F4F6] focus:outline-hidden"
             />
-          ) : section.isRealGroup ? (
+          ) : section.isRealGroup && canManageStructure ? (
             <button
               type="button"
               onClick={startTitleEdit}
@@ -325,7 +327,7 @@ export function BoardGroupSection({
           </span>
         </div>
 
-        {section.isRealGroup && (
+        {section.isRealGroup && canManageStructure && (
           <div>
             <button
               ref={menuBtnRef}

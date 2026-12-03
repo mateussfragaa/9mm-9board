@@ -5,6 +5,8 @@ import { z } from 'zod';
 export {
   USER_ROLES,
   UserRoleSchema,
+  MANAGER_ROLES,
+  isManagerRole,
   type UserRole,
   GROUP_MEMBER_ROLES,
   GroupMemberRoleSchema,

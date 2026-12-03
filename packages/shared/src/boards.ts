@@ -163,6 +163,26 @@ export const JobItemSchema = z.object({
 });
 export type JobItem = z.infer<typeof JobItemSchema>;
 
+export const MyWorkBoardRefSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  color: z.string(),
+});
+export type MyWorkBoardRef = z.infer<typeof MyWorkBoardRefSchema>;
+
+export const MyWorkGroupRefSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  color: z.string(),
+});
+export type MyWorkGroupRef = z.infer<typeof MyWorkGroupRefSchema>;
+
+export const MyWorkJobItemSchema = JobItemSchema.extend({
+  board: MyWorkBoardRefSchema,
+  group: MyWorkGroupRefSchema,
+});
+export type MyWorkJobItem = z.infer<typeof MyWorkJobItemSchema>;
+
 export const BoardGroupSummarySchema = z.object({
   id: z.string(),
   boardId: z.string(),
@@ -446,3 +466,8 @@ export const JobUpdateResponseSchema = z.object({
   update: JobUpdateItemSchema,
 });
 export type JobUpdateResponse = z.infer<typeof JobUpdateResponseSchema>;
+
+export const MyWorkResponseSchema = z.object({
+  jobs: z.array(MyWorkJobItemSchema),
+});
+export type MyWorkResponse = z.infer<typeof MyWorkResponseSchema>;

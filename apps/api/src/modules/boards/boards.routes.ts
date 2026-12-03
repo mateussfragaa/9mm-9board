@@ -6,6 +6,7 @@ import {
   CreateJobStepBodySchema,
   CreateJobUpdateBodySchema,
   GetBoardQuerySchema,
+  MANAGER_ROLES,
   UpdateBoardBodySchema,
   UpdateBoardGroupBodySchema,
   UpdateJobBodySchema,
@@ -14,7 +15,7 @@ import {
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Env } from '../../config/env.js';
-import { requireAuth } from '../../shared/auth/guards.js';
+import { requireAuth, requireRole } from '../../shared/auth/guards.js';
 import { parseOrBadRequest } from '../../shared/http/validation.js';
 import {
   bulkUpdateJobs,
@@ -31,6 +32,7 @@ import {
   getBoardById,
   listBoards,
   listJobUpdates,
+  listMyWorkJobs,
   updateBoard,
   updateBoardGroup,
   updateJob,
@@ -51,15 +53,25 @@ const JobIdParamsSchema = z.object({
 
 export function registerBoardsRoutes(app: FastifyInstance, env: Env): void {
   const authGuard = [requireAuth(env)];
+  const managerGuard = [requireAuth(env), requireRole(...MANAGER_ROLES)];
+
+  // --- My Work ---
+
+  app.get('/my-work', { preHandler: authGuard }, async (request, reply) => {
+    if (!request.authUser) return;
+    const jobs = await listMyWorkJobs(request.authUser.id);
+    return reply.send({ jobs });
+  });
 
   // --- Boards ---
 
-  app.get('/boards', { preHandler: authGuard }, async (_request, reply) => {
-    const boards = await listBoards();
+  app.get('/boards', { preHandler: authGuard }, async (request, reply) => {
+    if (!request.authUser) return;
+    const boards = await listBoards(request.authUser);
     return reply.send({ boards });
   });
 
-  app.post('/boards', { preHandler: authGuard }, async (request, reply) => {
+  app.post('/boards', { preHandler: managerGuard }, async (request, reply) => {
     const body = await parseOrBadRequest(CreateBoardBodySchema, request.body, reply);
     if (!body || !request.authUser) return;
 
@@ -72,13 +84,13 @@ export function registerBoardsRoutes(app: FastifyInstance, env: Env): void {
     if (!params) return;
 
     const query = await parseOrBadRequest(GetBoardQuerySchema, request.query, reply);
-    if (!query) return;
+    if (!query || !request.authUser) return;
 
-    const board = await getBoardById(params.id, query);
+    const board = await getBoardById(params.id, query, request.authUser);
     return reply.send({ board });
   });
 
-  app.patch('/boards/:id', { preHandler: authGuard }, async (request, reply) => {
+  app.patch('/boards/:id', { preHandler: managerGuard }, async (request, reply) => {
     const params = await parseOrBadRequest(IdParamsSchema, request.params, reply);
     if (!params) return;
 
@@ -89,7 +101,7 @@ export function registerBoardsRoutes(app: FastifyInstance, env: Env): void {
     return reply.send({ board });
   });
 
-  app.delete('/boards/:id', { preHandler: authGuard }, async (request, reply) => {
+  app.delete('/boards/:id', { preHandler: managerGuard }, async (request, reply) => {
     const params = await parseOrBadRequest(IdParamsSchema, request.params, reply);
     if (!params) return;
 
@@ -99,7 +111,7 @@ export function registerBoardsRoutes(app: FastifyInstance, env: Env): void {
 
   // --- Board Groups ---
 
-  app.post('/boards/:boardId/groups', { preHandler: authGuard }, async (request, reply) => {
+  app.post('/boards/:boardId/groups', { preHandler: managerGuard }, async (request, reply) => {
     const params = await parseOrBadRequest(BoardIdParamsSchema, request.params, reply);
     if (!params) return;
 
@@ -110,7 +122,7 @@ export function registerBoardsRoutes(app: FastifyInstance, env: Env): void {
     return reply.status(201).send({ group });
   });
 
-  app.patch('/groups/:id', { preHandler: authGuard }, async (request, reply) => {
+  app.patch('/groups/:id', { preHandler: managerGuard }, async (request, reply) => {
     const params = await parseOrBadRequest(IdParamsSchema, request.params, reply);
     if (!params) return;
 
@@ -121,7 +133,7 @@ export function registerBoardsRoutes(app: FastifyInstance, env: Env): void {
     return reply.send({ group });
   });
 
-  app.delete('/groups/:id', { preHandler: authGuard }, async (request, reply) => {
+  app.delete('/groups/:id', { preHandler: managerGuard }, async (request, reply) => {
     const params = await parseOrBadRequest(IdParamsSchema, request.params, reply);
     if (!params) return;
 
@@ -138,15 +150,15 @@ export function registerBoardsRoutes(app: FastifyInstance, env: Env): void {
     const body = await parseOrBadRequest(CreateJobBodySchema, request.body, reply);
     if (!body || !request.authUser) return;
 
-    const job = await createJob(params.boardId, body, request.authUser.id);
+    const job = await createJob(params.boardId, body, request.authUser);
     return reply.status(201).send({ job });
   });
 
   app.post('/jobs/bulk', { preHandler: authGuard }, async (request, reply) => {
     const body = await parseOrBadRequest(BulkJobsBodySchema, request.body, reply);
-    if (!body) return;
+    if (!body || !request.authUser) return;
 
-    const affectedCount = await bulkUpdateJobs(body);
+    const affectedCount = await bulkUpdateJobs(body, request.authUser);
     return reply.send({ affectedCount });
   });
 
@@ -155,17 +167,17 @@ export function registerBoardsRoutes(app: FastifyInstance, env: Env): void {
     if (!params) return;
 
     const body = await parseOrBadRequest(UpdateJobBodySchema, request.body, reply);
-    if (!body) return;
+    if (!body || !request.authUser) return;
 
-    const job = await updateJob(params.id, body);
+    const job = await updateJob(params.id, body, request.authUser);
     return reply.send({ job });
   });
 
   app.delete('/jobs/:id', { preHandler: authGuard }, async (request, reply) => {
     const params = await parseOrBadRequest(IdParamsSchema, request.params, reply);
-    if (!params) return;
+    if (!params || !request.authUser) return;
 
-    await deleteJob(params.id);
+    await deleteJob(params.id, request.authUser);
     return reply.status(204).send();
   });
 
@@ -176,9 +188,9 @@ export function registerBoardsRoutes(app: FastifyInstance, env: Env): void {
     if (!params) return;
 
     const body = await parseOrBadRequest(CreateJobStepBodySchema, request.body, reply);
-    if (!body) return;
+    if (!body || !request.authUser) return;
 
-    const step = await createJobStep(params.jobId, body);
+    const step = await createJobStep(params.jobId, body, request.authUser);
     return reply.status(201).send({ step });
   });
 
@@ -187,17 +199,17 @@ export function registerBoardsRoutes(app: FastifyInstance, env: Env): void {
     if (!params) return;
 
     const body = await parseOrBadRequest(UpdateJobStepBodySchema, request.body, reply);
-    if (!body) return;
+    if (!body || !request.authUser) return;
 
-    const step = await updateJobStep(params.id, body);
+    const step = await updateJobStep(params.id, body, request.authUser);
     return reply.send({ step });
   });
 
   app.delete('/steps/:id', { preHandler: authGuard }, async (request, reply) => {
     const params = await parseOrBadRequest(IdParamsSchema, request.params, reply);
-    if (!params) return;
+    if (!params || !request.authUser) return;
 
-    await deleteJobStep(params.id);
+    await deleteJobStep(params.id, request.authUser);
     return reply.status(204).send();
   });
 
@@ -205,9 +217,9 @@ export function registerBoardsRoutes(app: FastifyInstance, env: Env): void {
 
   app.get('/jobs/:jobId/updates', { preHandler: authGuard }, async (request, reply) => {
     const params = await parseOrBadRequest(JobIdParamsSchema, request.params, reply);
-    if (!params) return;
+    if (!params || !request.authUser) return;
 
-    const updates = await listJobUpdates(params.jobId);
+    const updates = await listJobUpdates(params.jobId, request.authUser);
     return reply.send({ updates });
   });
 
@@ -218,7 +230,7 @@ export function registerBoardsRoutes(app: FastifyInstance, env: Env): void {
     const body = await parseOrBadRequest(CreateJobUpdateBodySchema, request.body, reply);
     if (!body || !request.authUser) return;
 
-    const update = await createJobUpdate(params.jobId, body, request.authUser.id);
+    const update = await createJobUpdate(params.jobId, body, request.authUser);
     return reply.status(201).send({ update });
   });
 
@@ -226,7 +238,7 @@ export function registerBoardsRoutes(app: FastifyInstance, env: Env): void {
     const params = await parseOrBadRequest(IdParamsSchema, request.params, reply);
     if (!params || !request.authUser) return;
 
-    await deleteJobUpdate(params.id, request.authUser.id, request.authUser.role);
+    await deleteJobUpdate(params.id, request.authUser);
     return reply.status(204).send();
   });
 }

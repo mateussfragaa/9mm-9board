@@ -1,4 +1,9 @@
-import type { BoardUserSummary, JobItem, JobUpdateItem } from '@9board/shared';
+import {
+  isManagerRole,
+  type BoardUserSummary,
+  type JobItem,
+  type JobUpdateItem,
+} from '@9board/shared';
 import { FileText, Loader2, MessageSquare, RotateCcw, Save, Send, Trash2, X } from 'lucide-react';
 import { useEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from 'react';
 import { useAuth } from '../../../features/auth';
@@ -638,7 +643,7 @@ export function JobDetailsDrawer({
                   {updates.map((update) => {
                     const canDelete =
                       currentUser !== null &&
-                      (update.authorId === currentUser.id || currentUser.role === 'ADMIN');
+                      (update.authorId === currentUser.id || isManagerRole(currentUser.role));
 
                     return (
                       <article
