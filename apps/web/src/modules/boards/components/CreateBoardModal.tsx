@@ -141,7 +141,10 @@ export function CreateBoardModal({ isOpen, onClose, onCreated }: CreateBoardModa
           className="space-y-4"
         >
           <div>
-            <label htmlFor="board-name-input" className="mb-1.5 block text-xs font-medium text-[#D1D5DB]">
+            <label
+              htmlFor="board-name-input"
+              className="mb-1.5 block text-xs font-medium text-[#D1D5DB]"
+            >
               Nome do board
             </label>
             <input
@@ -161,7 +164,10 @@ export function CreateBoardModal({ isOpen, onClose, onCreated }: CreateBoardModa
           </div>
 
           <div>
-            <label htmlFor="board-desc-input" className="mb-1.5 block text-xs font-medium text-[#D1D5DB]">
+            <label
+              htmlFor="board-desc-input"
+              className="mb-1.5 block text-xs font-medium text-[#D1D5DB]"
+            >
               Descrição <span className="text-[#6B7280]">(opcional)</span>
             </label>
             <textarea
@@ -203,7 +209,9 @@ export function CreateBoardModal({ isOpen, onClose, onCreated }: CreateBoardModa
           </div>
 
           <div>
-            <span className="mb-2 block text-xs font-medium text-[#D1D5DB]">Cor identificadora</span>
+            <span className="mb-2 block text-xs font-medium text-[#D1D5DB]">
+              Cor identificadora
+            </span>
             <div className="flex flex-wrap gap-2">
               {BOARD_PALETTE_COLORS.map((swatch) => {
                 const isSelected = color === swatch;

@@ -1,4 +1,10 @@
-import { PrismaClient, type BoardType, type JobPriority, type JobStatus, type StepStatus } from '@prisma/client';
+import {
+  PrismaClient,
+  type BoardType,
+  type JobPriority,
+  type JobStatus,
+  type StepStatus,
+} from '@prisma/client';
 
 const prisma = new PrismaClient();
 
@@ -169,7 +175,8 @@ const SEED_BOARDS: SeedBoard[] = [
           {
             id: 'seed_job_op_4',
             title: 'Relatório mensal de performance — Conta Âncora',
-            description: 'Consolidar Meta Ads, Google Ads e recomendações de verba para próximo mês.',
+            description:
+              'Consolidar Meta Ads, Google Ads e recomendações de verba para próximo mês.',
             status: 'IN_REVIEW',
             priority: 'HIGH',
             position: 1,
@@ -207,7 +214,8 @@ const SEED_BOARDS: SeedBoard[] = [
           {
             id: 'seed_job_op_5',
             title: 'Setup de UTMs e pixel de conversão — Landing Page B2B',
-            description: 'Configuração de eventos Lead e Purchase via GTM + validação no Tag Assistant.',
+            description:
+              'Configuração de eventos Lead e Purchase via GTM + validação no Tag Assistant.',
             status: 'DONE',
             priority: 'MEDIUM',
             position: 0,

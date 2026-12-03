@@ -7,9 +7,7 @@ import { AuthProvider, useAuth } from './features/auth';
 import { LoginPage } from './features/auth/LoginPage';
 import { BoardPage, CreateBoardModal, listBoards, listWorkspaceUsers } from './modules/boards';
 
-type AppRoute =
-  | { view: 'admin' }
-  | { view: 'board'; boardId: string | null };
+type AppRoute = { view: 'admin' } | { view: 'board'; boardId: string | null };
 
 function parseLocationRoute(): AppRoute {
   if (typeof window === 'undefined') {
@@ -55,8 +53,8 @@ function EmptyBoardsState({ onCreateBoard }: { onCreateBoard: () => void }) {
       </p>
       <h2 className="mt-1 text-xl font-bold text-[#F3F4F6]">Crie o seu primeiro board</h2>
       <p className="mt-2 text-xs leading-relaxed text-[#9CA3AF]">
-        Organize pautas, campanhas, clientes e demandas da 9mm em tabelas colaborativas com
-        grupos, subetapas e responsáveis.
+        Organize pautas, campanhas, clientes e demandas da 9mm em tabelas colaborativas com grupos,
+        subetapas e responsáveis.
       </p>
       <button
         type="button"
