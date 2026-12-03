@@ -1,14 +1,19 @@
 import type {
+  BoardColumnResponse,
   BoardDetailResponse,
   BoardGroupResponse,
+  BoardLabelResponse,
   BoardSummaryResponse,
   BulkJobsBody,
   BulkJobsResponse,
   CreateBoardBody,
+  CreateBoardColumnBody,
   CreateBoardGroupBody,
+  CreateBoardLabelBody,
   CreateJobBody,
   CreateJobStepBody,
   CreateJobUpdateBody,
+  DeleteBoardLabelResponse,
   GetBoardQuery,
   JobResponse,
   JobStepResponse,
@@ -16,9 +21,13 @@ import type {
   ListBoardsResponse,
   ListJobUpdatesResponse,
   ListWorkspaceUsersResponse,
+  MyWorkResponse,
   UpdateBoardBody,
+  UpdateBoardColumnBody,
   UpdateBoardGroupBody,
+  UpdateBoardLabelBody,
   UpdateJobBody,
+  UpdateJobColumnValueBody,
   UpdateJobStepBody,
 } from '@9board/shared';
 import { apiClient } from '../../lib/api';
@@ -109,6 +118,62 @@ export async function deleteBoardGroup(groupId: string): Promise<undefined> {
   });
 }
 
+// --- Board Columns ---
+
+export async function createBoardColumn(
+  boardId: string,
+  body: CreateBoardColumnBody,
+): Promise<BoardColumnResponse> {
+  return apiClient<BoardColumnResponse>(`/boards/${encodeURIComponent(boardId)}/columns`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function updateBoardColumn(
+  columnId: string,
+  body: UpdateBoardColumnBody,
+): Promise<BoardColumnResponse> {
+  return apiClient<BoardColumnResponse>(`/columns/${encodeURIComponent(columnId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function deleteBoardColumn(columnId: string): Promise<undefined> {
+  return apiClient<undefined>(`/columns/${encodeURIComponent(columnId)}`, {
+    method: 'DELETE',
+  });
+}
+
+// --- Board Labels ---
+
+export async function createBoardLabel(
+  boardId: string,
+  body: CreateBoardLabelBody,
+): Promise<BoardLabelResponse> {
+  return apiClient<BoardLabelResponse>(`/boards/${encodeURIComponent(boardId)}/labels`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function updateBoardLabel(
+  labelId: string,
+  body: UpdateBoardLabelBody,
+): Promise<BoardLabelResponse> {
+  return apiClient<BoardLabelResponse>(`/labels/${encodeURIComponent(labelId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function deleteBoardLabel(labelId: string): Promise<DeleteBoardLabelResponse> {
+  return apiClient<DeleteBoardLabelResponse>(`/labels/${encodeURIComponent(labelId)}`, {
+    method: 'DELETE',
+  });
+}
+
 // --- Jobs ---
 
 export async function createJob(boardId: string, body: CreateJobBody): Promise<JobResponse> {
@@ -123,6 +188,20 @@ export async function updateJob(jobId: string, body: UpdateJobBody): Promise<Job
     method: 'PATCH',
     body: JSON.stringify(body),
   });
+}
+
+export async function updateJobColumnValue(
+  jobId: string,
+  columnId: string,
+  body: UpdateJobColumnValueBody,
+): Promise<JobResponse> {
+  return apiClient<JobResponse>(
+    `/jobs/${encodeURIComponent(jobId)}/columns/${encodeURIComponent(columnId)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    },
+  );
 }
 
 export async function deleteJob(jobId: string): Promise<undefined> {
@@ -186,6 +265,12 @@ export async function deleteJobUpdate(updateId: string): Promise<undefined> {
   return apiClient<undefined>(`/updates/${encodeURIComponent(updateId)}`, {
     method: 'DELETE',
   });
+}
+
+// --- My Work ---
+
+export async function getMyWork(): Promise<MyWorkResponse> {
+  return apiClient<MyWorkResponse>('/my-work');
 }
 
 // --- Workspace Users ---

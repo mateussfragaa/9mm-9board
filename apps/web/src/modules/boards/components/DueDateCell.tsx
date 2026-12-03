@@ -14,16 +14,26 @@ interface DueDateCellProps {
   value: string | null;
   isCompleted: boolean;
   onChange: (nextDueDate: string | null) => void;
+  mode?: 'due' | 'start';
   compact?: boolean;
+  fullWidth?: boolean;
 }
 
-export function DueDateCell({ value, isCompleted, onChange, compact = false }: DueDateCellProps) {
+export function DueDateCell({
+  value,
+  isCompleted,
+  onChange,
+  mode = 'due',
+  compact = false,
+  fullWidth = true,
+}: DueDateCellProps) {
   const [isOpen, setIsOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
   const dateKey = extractDateKey(value) ?? '';
   const formatted = formatDueDateShort(value);
-  const state = getDueDateState(value, isCompleted);
+  const isStartMode = mode === 'start';
+  const state = isStartMode ? (dateKey ? 'upcoming' : 'none') : getDueDateState(value, isCompleted);
 
   const badgeStyles =
     state === 'overdue'
@@ -48,6 +58,18 @@ export function DueDateCell({ value, isCompleted, onChange, compact = false }: D
     }
   }
 
+  const buttonTitle = isStartMode
+    ? formatted
+      ? `Início: ${formatted}`
+      : 'Definir data de início'
+    : state === 'overdue'
+      ? `Atrasado (${formatted})`
+      : state === 'today'
+        ? `Vence hoje (${formatted})`
+        : formatted
+          ? `Prazo: ${formatted}`
+          : 'Definir prazo';
+
   return (
     <>
       <button
@@ -56,18 +78,10 @@ export function DueDateCell({ value, isCompleted, onChange, compact = false }: D
         onClick={() => {
           setIsOpen((prev) => !prev);
         }}
-        className={`inline-flex w-full items-center justify-center gap-1.5 rounded-md border tabular-nums transition-colors hover:border-[#3A3F47] focus:ring-2 focus:ring-[#FACC15]/60 focus:outline-hidden ${
-          compact ? 'h-6 px-1.5 text-[11px]' : 'h-8 px-2 text-xs'
-        } ${badgeStyles}`}
-        title={
-          state === 'overdue'
-            ? `Atrasado (${formatted})`
-            : state === 'today'
-              ? `Vence hoje (${formatted})`
-              : formatted
-                ? `Prazo: ${formatted}`
-                : 'Definir prazo'
-        }
+        className={`inline-flex items-center justify-center gap-1.5 rounded-md border tabular-nums transition-colors hover:border-[#3A3F47] focus:ring-2 focus:ring-[#FACC15]/60 focus:outline-hidden ${
+          fullWidth ? 'w-full' : ''
+        } ${compact ? 'h-6 px-1.5 text-[11px]' : 'h-8 px-2 text-xs'} ${badgeStyles}`}
+        title={buttonTitle}
       >
         <Calendar className={compact ? 'h-3 w-3 shrink-0' : 'h-3.5 w-3.5 shrink-0'} />
         <span>{formatted || '—'}</span>
@@ -85,7 +99,7 @@ export function DueDateCell({ value, isCompleted, onChange, compact = false }: D
         <div className="space-y-2.5 p-2">
           <div className="flex items-center justify-between">
             <span className="text-[10px] font-semibold tracking-[0.08em] text-[#6B7280] uppercase">
-              Definir prazo
+              {isStartMode ? 'Data de início' : 'Definir prazo'}
             </span>
             {value && (
               <button

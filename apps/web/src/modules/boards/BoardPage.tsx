@@ -1,12 +1,16 @@
-import type {
-  BoardDetail,
-  BoardSummary,
-  BoardUserSummary,
-  BulkJobsBody,
-  JobItem,
-  JobPriority,
-  JobStatus,
-  JobStepItem,
+import {
+  isManagerRole,
+  type BoardColumnItem,
+  type BoardColumnType,
+  type BoardDetail,
+  type BoardLabelKind,
+  type BoardSummary,
+  type BoardUserSummary,
+  type BulkJobsBody,
+  type JobItem,
+  type JobPriority,
+  type JobStatus,
+  type JobStepItem,
 } from '@9board/shared';
 import {
   closestCorners,
@@ -26,34 +30,48 @@ import {
 import { arrayMove, sortableKeyboardCoordinates } from '@dnd-kit/sortable';
 import { FolderPlus, Loader2, RotateCcw, SearchX } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useAuth } from '../../features/auth';
 import { ConfirmModal } from '../../features/admin/components/ConfirmModal';
 import { ApiError } from '../../lib/api';
 import {
   buildBoardSections,
   calculateJobInsertPosition,
+  getBoardLabelsByKind,
   hasActiveFilters,
   INITIAL_BOARD_FILTERS,
+  mergeColumnValues,
+  omitColumnValue,
   sortJobsByPosition,
   type BoardFiltersState,
+  type BoardViewKey,
   type GroupByMode,
   type TableSectionView,
 } from './board.utils';
 import {
   bulkUpdateJobs,
+  createBoardColumn,
   createBoardGroup,
+  createBoardLabel,
   createJob,
   createJobStep,
+  deleteBoardColumn,
   deleteBoardGroup,
+  deleteBoardLabel,
   deleteJob,
   deleteJobStep,
   getBoardById,
   updateBoard,
+  updateBoardColumn,
   updateBoardGroup,
+  updateBoardLabel,
   updateJob,
   updateJobStep,
 } from './boards.api';
+import { BoardDashboardView } from './components/BoardDashboardView';
 import { BoardGroupSection } from './components/BoardGroupSection';
 import { BoardHeader } from './components/BoardHeader';
+import { BoardKanbanView, type KanbanMoveCommitPayload } from './components/BoardKanbanView';
+import { BoardTimelineView } from './components/BoardTimelineView';
 import { BulkActionsBar } from './components/BulkActionsBar';
 import { JobDetailsDrawer } from './components/JobDetailsDrawer';
 import { JobDragOverlay, type JobUpdatePatch, type StepUpdatePatch } from './components/JobRow';
@@ -62,7 +80,9 @@ import { ToastList, type BoardToastItem } from './components/ToastList';
 interface BoardPageProps {
   boardId: string;
   users: BoardUserSummary[];
+  activeView: BoardViewKey;
   focusQuickAddSignal: number;
+  onChangeView: (view: BoardViewKey) => void;
   onBoardSummaryUpdated: (board: BoardSummary) => void;
   onFallbackToFirstBoard?: () => void;
 }
@@ -89,10 +109,14 @@ function findGroupContainingJob(board: BoardDetail, jobId: string) {
 export function BoardPage({
   boardId,
   users,
+  activeView,
   focusQuickAddSignal,
+  onChangeView,
   onBoardSummaryUpdated,
   onFallbackToFirstBoard,
 }: BoardPageProps) {
+  const { user: currentUser } = useAuth();
+  const canManageStructure = isManagerRole(currentUser?.role);
   const [board, setBoard] = useState<BoardDetail | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -121,9 +145,12 @@ export function BoardPage({
     name: string;
     jobsCount: number;
   } | null>(null);
+  const [columnToDelete, setColumnToDelete] = useState<BoardColumnItem | null>(null);
 
   const firstQuickAddInputRef = useRef<HTMLInputElement | null>(null);
   const lastHandledQuickAddSignalRef = useRef(0);
+  const latestJobMutationSeqRef = useRef<Map<string, number>>(new Map());
+  const [kanbanQuickAddSignal, setKanbanQuickAddSignal] = useState(0);
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -197,7 +224,14 @@ export function BoardPage({
     void fetchBoard();
   }, [fetchBoard]);
 
-  // Focus first group's quick-add input when triggered from Topbar / Sidebar "+"
+  // Clear table row selection when switching away from Table view
+  useEffect(() => {
+    if (activeView !== 'table') {
+      setSelectedJobIds(new Set());
+    }
+  }, [activeView]);
+
+  // Focus first group's quick-add input (Table) or first column quick-add (Kanban) when triggered from Topbar / Sidebar "+"
   useEffect(() => {
     if (
       focusQuickAddSignal === 0 ||
@@ -208,13 +242,23 @@ export function BoardPage({
     }
     lastHandledQuickAddSignalRef.current = focusQuickAddSignal;
 
-    if (groupBy !== 'group') {
-      setGroupBy('group');
-    }
     const firstGroup = board.groups[0];
     if (!firstGroup) {
       pushToast('error', 'Crie um grupo antes de adicionar o primeiro job.');
       return;
+    }
+
+    if (activeView === 'kanban') {
+      setKanbanQuickAddSignal((prev) => prev + 1);
+      return;
+    }
+
+    if (activeView !== 'table') {
+      onChangeView('table');
+    }
+
+    if (groupBy !== 'group') {
+      setGroupBy('group');
     }
     if (firstGroup.isCollapsed) {
       setBoard((prev) =>
@@ -225,13 +269,23 @@ export function BoardPage({
             }
           : prev,
       );
-      void updateBoardGroup(firstGroup.id, { isCollapsed: false }).catch(() => undefined);
+      if (canManageStructure) {
+        void updateBoardGroup(firstGroup.id, { isCollapsed: false }).catch(() => undefined);
+      }
     }
     setTimeout(() => {
       firstQuickAddInputRef.current?.focus();
       firstQuickAddInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }, 50);
-  }, [focusQuickAddSignal, board, groupBy, pushToast]);
+    }, 80);
+  }, [
+    focusQuickAddSignal,
+    board,
+    activeView,
+    groupBy,
+    canManageStructure,
+    onChangeView,
+    pushToast,
+  ]);
 
   const sections = useMemo(() => {
     if (!board) return [];
@@ -387,10 +441,12 @@ export function BoardPage({
       ),
     });
 
-    void updateBoardGroup(section.id, { isCollapsed: nextCollapsed }).catch((err: unknown) => {
-      setBoard(snapshot);
-      pushToast('error', getErrorMessage(err, 'Erro ao salvar estado do grupo.'));
-    });
+    if (canManageStructure) {
+      void updateBoardGroup(section.id, { isCollapsed: nextCollapsed }).catch((err: unknown) => {
+        setBoard(snapshot);
+        pushToast('error', getErrorMessage(err, 'Erro ao salvar estado do grupo.'));
+      });
+    }
   }
 
   function handleUpdateGroup(groupId: string, patch: { name?: string; color?: string }) {
@@ -450,9 +506,269 @@ export function BoardPage({
     });
   }
 
+  // --- Board Columns & Labels Actions ---
+
+  function handleCreateColumn(name: string, type: BoardColumnType) {
+    if (!board) return;
+    const snapshot = board;
+    const tempId = `temp-col-${String(Date.now())}`;
+    const nowIso = new Date().toISOString();
+    const optimisticCol: BoardColumnItem = {
+      id: tempId,
+      boardId: board.id,
+      name,
+      type,
+      position: board.columns.length,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    setBoard({
+      ...board,
+      columns: [...board.columns, optimisticCol],
+    });
+
+    void createBoardColumn(board.id, { name, type })
+      .then((res) => {
+        setBoard((current) =>
+          current
+            ? {
+                ...current,
+                columns: current.columns.map((col) => (col.id === tempId ? res.column : col)),
+              }
+            : current,
+        );
+      })
+      .catch((err: unknown) => {
+        setBoard(snapshot);
+        pushToast('error', getErrorMessage(err, 'Erro ao criar coluna. Alteração revertida.'));
+      });
+  }
+
+  function handleUpdateColumn(columnId: string, patch: { name?: string; position?: number }) {
+    if (!board) return;
+    const snapshot = board;
+
+    setBoard((current) => {
+      if (!current) return current;
+      let nextColumns = current.columns.map((col) =>
+        col.id === columnId
+          ? { ...col, ...(patch.name !== undefined ? { name: patch.name } : {}) }
+          : col,
+      );
+
+      if (patch.position !== undefined) {
+        const oldIdx = nextColumns.findIndex((c) => c.id === columnId);
+        if (oldIdx !== -1) {
+          const clampedIdx = Math.max(0, Math.min(patch.position, nextColumns.length - 1));
+          nextColumns = arrayMove(nextColumns, oldIdx, clampedIdx).map((col, idx) => ({
+            ...col,
+            position: idx,
+          }));
+        }
+      }
+
+      return { ...current, columns: nextColumns };
+    });
+
+    void updateBoardColumn(columnId, patch)
+      .then((res) => {
+        setBoard((current) =>
+          current
+            ? {
+                ...current,
+                columns: current.columns
+                  .map((col) => (col.id === columnId ? res.column : col))
+                  .sort(
+                    (a, b) => a.position - b.position || a.createdAt.localeCompare(b.createdAt),
+                  ),
+              }
+            : current,
+        );
+      })
+      .catch((err: unknown) => {
+        setBoard(snapshot);
+        pushToast('error', getErrorMessage(err, 'Erro ao atualizar coluna. Alteração revertida.'));
+      });
+  }
+
+  function handleConfirmDeleteColumn() {
+    if (!board || !columnToDelete) return;
+    const target = columnToDelete;
+    setColumnToDelete(null);
+
+    const snapshot = board;
+    setBoard({
+      ...board,
+      columns: board.columns.filter((c) => c.id !== target.id),
+      groups: board.groups.map((g) => ({
+        ...g,
+        jobs: g.jobs.map((job) => ({
+          ...job,
+          columnValues: omitColumnValue(job.columnValues, target.id),
+        })),
+      })),
+    });
+
+    void deleteBoardColumn(target.id).catch((err: unknown) => {
+      setBoard(snapshot);
+      pushToast('error', getErrorMessage(err, 'Erro ao excluir coluna. Alteração revertida.'));
+    });
+  }
+
+  async function handleCreateLabel(input: {
+    kind: BoardLabelKind;
+    label: string;
+    color: string;
+    isDone?: boolean;
+  }): Promise<void> {
+    if (!board) return;
+    try {
+      const res = await createBoardLabel(board.id, input);
+      setBoard((current) =>
+        current
+          ? {
+              ...current,
+              labels: [...current.labels, res.label],
+            }
+          : current,
+      );
+    } catch (err: unknown) {
+      pushToast('error', getErrorMessage(err, 'Erro ao criar etiqueta.'));
+    }
+  }
+
+  async function handleUpdateLabel(
+    labelId: string,
+    patch: { label?: string; color?: string; isDone?: boolean },
+  ): Promise<void> {
+    if (!board) return;
+    const snapshot = board;
+
+    setBoard((current) =>
+      current
+        ? {
+            ...current,
+            labels: current.labels.map((lbl) =>
+              lbl.id === labelId
+                ? {
+                    ...lbl,
+                    ...(patch.label !== undefined ? { label: patch.label } : {}),
+                    ...(patch.color !== undefined ? { color: patch.color } : {}),
+                    ...(patch.isDone !== undefined ? { isDone: patch.isDone } : {}),
+                  }
+                : lbl,
+            ),
+          }
+        : current,
+    );
+
+    try {
+      const res = await updateBoardLabel(labelId, patch);
+      setBoard((current) =>
+        current
+          ? {
+              ...current,
+              labels: current.labels.map((lbl) => (lbl.id === labelId ? res.label : lbl)),
+            }
+          : current,
+      );
+    } catch (err: unknown) {
+      setBoard(snapshot);
+      pushToast('error', getErrorMessage(err, 'Erro ao atualizar etiqueta. Alteração revertida.'));
+    }
+  }
+
+  async function handleDeleteLabel(labelId: string): Promise<void> {
+    if (!board) return;
+    const target = board.labels.find((l) => l.id === labelId);
+    if (!target) return;
+
+    const siblings = getBoardLabelsByKind(board.labels, target.kind).filter(
+      (l) => l.id !== labelId,
+    );
+    const localFallback = siblings[0];
+    if (!localFallback) {
+      pushToast('error', 'Não é possível excluir a última etiqueta deste tipo.');
+      return;
+    }
+
+    const snapshot = board;
+    setBoard((current) => {
+      if (!current) return current;
+      return {
+        ...current,
+        labels: current.labels.filter((l) => l.id !== labelId),
+        groups: current.groups.map((g) => ({
+          ...g,
+          jobs: g.jobs.map((job) => {
+            if (target.kind === 'STATUS' && job.status === target.key) {
+              return { ...job, status: localFallback.key };
+            }
+            if (target.kind === 'PRIORITY' && job.priority === target.key) {
+              return { ...job, priority: localFallback.key };
+            }
+            return job;
+          }),
+        })),
+      };
+    });
+
+    if (target.kind === 'STATUS' && filters.status === target.key) {
+      setFilters((prev) => ({ ...prev, status: 'ALL' }));
+    }
+    if (target.kind === 'PRIORITY' && filters.priority === target.key) {
+      setFilters((prev) => ({ ...prev, priority: 'ALL' }));
+    }
+
+    try {
+      const res = await deleteBoardLabel(labelId);
+      if (res.fallbackKey !== localFallback.key) {
+        setBoard((current) =>
+          current
+            ? {
+                ...current,
+                groups: current.groups.map((g) => ({
+                  ...g,
+                  jobs: g.jobs.map((job) => {
+                    if (
+                      target.kind === 'STATUS' &&
+                      job.status === localFallback.key &&
+                      snapshot.groups.some((sg) =>
+                        sg.jobs.some((sj) => sj.id === job.id && sj.status === target.key),
+                      )
+                    ) {
+                      return { ...job, status: res.fallbackKey };
+                    }
+                    if (
+                      target.kind === 'PRIORITY' &&
+                      job.priority === localFallback.key &&
+                      snapshot.groups.some((sg) =>
+                        sg.jobs.some((sj) => sj.id === job.id && sj.priority === target.key),
+                      )
+                    ) {
+                      return { ...job, priority: res.fallbackKey };
+                    }
+                    return job;
+                  }),
+                })),
+              }
+            : current,
+        );
+      }
+    } catch (err: unknown) {
+      setBoard(snapshot);
+      pushToast('error', getErrorMessage(err, 'Erro ao excluir etiqueta. Alteração revertida.'));
+    }
+  }
+
   // --- Job Actions (Optimistic + Rollback) ---
 
-  function handleCreateJob(groupId: string, title: string) {
+  function createJobInGroup(
+    groupId: string,
+    title: string,
+    options?: { status?: JobStatus; position?: number },
+  ) {
     if (!board) return;
     const targetGroup = board.groups.find((g) => g.id === groupId);
     if (!targetGroup) return;
@@ -460,19 +776,42 @@ export function BoardPage({
     const snapshot = board;
     const tempId = `temp-job-${String(Date.now())}-${Math.random().toString(36).slice(2, 6)}`;
     const nowIso = new Date().toISOString();
+    const statusLabels = getBoardLabelsByKind(board.labels, 'STATUS');
+    const priorityLabels = getBoardLabelsByKind(board.labels, 'PRIORITY');
+    const statusKeys = new Set(statusLabels.map((l) => l.key));
     const normalizedGroupName = targetGroup.name.toLowerCase();
-    const inferredStatus = normalizedGroupName.includes('produ')
-      ? 'IN_PROGRESS'
-      : normalizedGroupName.includes('revis')
-        ? 'IN_REVIEW'
-        : normalizedGroupName.includes('conclu')
-          ? 'DONE'
-          : 'BACKLOG';
+    const inferredStatus =
+      options?.status ??
+      (normalizedGroupName.includes('produ') && statusKeys.has('IN_PROGRESS')
+        ? 'IN_PROGRESS'
+        : normalizedGroupName.includes('revis') && statusKeys.has('IN_REVIEW')
+          ? 'IN_REVIEW'
+          : normalizedGroupName.includes('conclu')
+            ? (statusLabels.find((l) => l.isDone)?.key ?? statusLabels[0]?.key ?? 'DONE')
+            : statusKeys.has('BACKLOG')
+              ? 'BACKLOG'
+              : (statusLabels[0]?.key ?? 'BACKLOG'));
+    const defaultPriority = priorityLabels.some((l) => l.key === 'MEDIUM')
+      ? 'MEDIUM'
+      : (priorityLabels[0]?.key ?? 'MEDIUM');
 
     const maxPos = targetGroup.jobs.reduce(
       (max, job) => (job.position > max ? job.position : max),
       -1,
     );
+    const nextPosition = options?.position ?? maxPos + 1;
+
+    const optimisticAssignees: BoardUserSummary[] =
+      !canManageStructure && currentUser
+        ? [
+            {
+              id: currentUser.id,
+              name: currentUser.name,
+              email: currentUser.email,
+              avatarUrl: currentUser.avatarUrl,
+            },
+          ]
+        : [];
 
     const optimisticJob: JobItem = {
       id: tempId,
@@ -481,19 +820,21 @@ export function BoardPage({
       title,
       description: null,
       status: inferredStatus,
-      priority: 'MEDIUM',
-      assigneeId: null,
-      assignee: null,
+      priority: defaultPriority,
+      assignees: optimisticAssignees,
+      estimatedHours: null,
+      dailyHours: null,
       sectorId: null,
       sector: null,
       startDate: null,
       dueDate: null,
-      position: maxPos + 1,
-      createdById: board.createdById,
+      position: nextPosition,
+      createdById: currentUser?.id ?? board.createdById,
       createdAt: nowIso,
       updatedAt: nowIso,
       steps: [],
       updatesCount: 0,
+      columnValues: {},
     };
 
     const optimistic: BoardDetail = {
@@ -505,7 +846,13 @@ export function BoardPage({
     setBoard(optimistic);
     syncSidebarSummary(optimistic);
 
-    void createJob(board.id, { title, groupId, priority: 'MEDIUM' })
+    void createJob(board.id, {
+      title,
+      groupId,
+      priority: defaultPriority,
+      ...(options?.status !== undefined ? { status: options.status } : {}),
+      ...(options?.position !== undefined ? { position: options.position } : {}),
+    })
       .then((res) => {
         setBoard((current) => {
           if (!current) return current;
@@ -528,63 +875,242 @@ export function BoardPage({
       });
   }
 
-  function handleUpdateJob(jobId: string, patch: JobUpdatePatch) {
+  function handleCreateJob(groupId: string, title: string) {
+    createJobInGroup(groupId, title);
+  }
+
+  function handleCreateJobInStatus(status: JobStatus, title: string) {
     if (!board) return;
-    const snapshot = board;
+    const firstGroup = board.groups[0];
+    if (!firstGroup) {
+      pushToast('error', 'Crie um grupo antes de adicionar o primeiro job.');
+      return;
+    }
+    let maxPosInStatus: number | null = null;
+    for (const group of board.groups) {
+      for (const job of group.jobs) {
+        if (job.status === status && (maxPosInStatus === null || job.position > maxPosInStatus)) {
+          maxPosInStatus = job.position;
+        }
+      }
+    }
+    const nextPosition = maxPosInStatus === null ? 0 : maxPosInStatus + 1000;
+    createJobInGroup(firstGroup.id, title, { status, position: nextPosition });
+  }
 
-    setBoard((current) =>
-      current
-        ? {
-            ...current,
-            groups: current.groups.map((g) => ({
-              ...g,
-              jobs: g.jobs.map((job) => {
-                if (job.id !== jobId) return job;
-                return {
-                  ...job,
-                  ...(patch.title !== undefined ? { title: patch.title } : {}),
-                  ...(patch.description !== undefined ? { description: patch.description } : {}),
-                  ...(patch.status !== undefined ? { status: patch.status } : {}),
-                  ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
-                  ...(patch.assigneeId !== undefined ? { assigneeId: patch.assigneeId } : {}),
-                  ...(patch.assignee !== undefined ? { assignee: patch.assignee } : {}),
-                  ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
-                  ...(patch.groupId !== undefined ? { groupId: patch.groupId } : {}),
-                  ...(patch.position !== undefined ? { position: patch.position } : {}),
-                };
-              }),
-            })),
-          }
-        : current,
-    );
+  function handleCommitKanbanMove(payload: KanbanMoveCommitPayload) {
+    setBoard(payload.nextBoard);
 
-    const apiPayload = {
-      ...(patch.title !== undefined ? { title: patch.title } : {}),
-      ...(patch.description !== undefined ? { description: patch.description } : {}),
-      ...(patch.status !== undefined ? { status: patch.status } : {}),
-      ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
-      ...(patch.assigneeId !== undefined ? { assigneeId: patch.assigneeId } : {}),
-      ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
-      ...(patch.groupId !== undefined ? { groupId: patch.groupId } : {}),
-      ...(patch.position !== undefined ? { position: patch.position } : {}),
-    };
+    const requests = [
+      updateJob(payload.movedJobId, {
+        status: payload.nextStatus,
+        position: payload.nextPosition,
+      }),
+      ...payload.extraPositionUpdates.map((u) => updateJob(u.jobId, { position: u.position })),
+    ];
 
-    void updateJob(jobId, apiPayload)
-      .then((res) => {
+    void Promise.all(requests)
+      .then((results) => {
+        const updatedById = new Map(results.map((res) => [res.job.id, res.job]));
         setBoard((current) =>
           current
             ? {
                 ...current,
                 groups: current.groups.map((g) => ({
                   ...g,
-                  jobs: g.jobs.map((j) => (j.id === jobId ? res.job : j)),
+                  jobs: g.jobs.map((j) => updatedById.get(j.id) ?? j),
                 })),
               }
             : current,
         );
       })
       .catch((err: unknown) => {
-        setBoard(snapshot);
+        setBoard(payload.snapshot);
+        pushToast(
+          'error',
+          getErrorMessage(err, 'Erro ao mover job no Kanban. Alteração revertida.'),
+        );
+      });
+  }
+
+  function handleUpdateJob(jobId: string, patch: JobUpdatePatch) {
+    if (!board) return;
+    const snapshot = board;
+    const mutationSeq = (latestJobMutationSeqRef.current.get(jobId) ?? 0) + 1;
+    latestJobMutationSeqRef.current.set(jobId, mutationSeq);
+
+    let previousJob: JobItem | null = null;
+    for (const group of board.groups) {
+      const match = group.jobs.find((j) => j.id === jobId);
+      if (match) {
+        previousJob = match;
+        break;
+      }
+    }
+
+    setBoard((current) => {
+      if (!current) return current;
+      let updatedJob: JobItem | null = null;
+      let sourceGroupId: string | null = null;
+
+      for (const group of current.groups) {
+        const existing = group.jobs.find((j) => j.id === jobId);
+        if (existing) {
+          sourceGroupId = group.id;
+          const nextColumnValues = patch.columnValues
+            ? mergeColumnValues(existing.columnValues, patch.columnValues)
+            : existing.columnValues;
+          const nextEstimatedHours =
+            patch.estimatedHours !== undefined
+              ? patch.estimatedHours
+              : patch.dailyHours !== undefined && patch.dailyHours !== null
+                ? Math.round(
+                    Object.values(patch.dailyHours).reduce((acc, val) => acc + val, 0) * 100,
+                  ) / 100
+                : existing.estimatedHours;
+          const nextDailyHours =
+            patch.dailyHours !== undefined
+              ? patch.dailyHours
+              : patch.estimatedHours !== undefined
+                ? null
+                : existing.dailyHours;
+          updatedJob = {
+            ...existing,
+            ...(patch.title !== undefined ? { title: patch.title } : {}),
+            ...(patch.description !== undefined ? { description: patch.description } : {}),
+            ...(patch.status !== undefined ? { status: patch.status } : {}),
+            ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+            ...(patch.assignees !== undefined ? { assignees: patch.assignees } : {}),
+            estimatedHours: nextEstimatedHours,
+            dailyHours: nextDailyHours,
+            ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
+            ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
+            ...(patch.groupId !== undefined ? { groupId: patch.groupId } : {}),
+            ...(patch.position !== undefined ? { position: patch.position } : {}),
+            ...(patch.columnValues !== undefined ? { columnValues: nextColumnValues } : {}),
+          };
+          break;
+        }
+      }
+
+      if (!updatedJob || !sourceGroupId) return current;
+
+      const targetGroupId = patch.groupId ?? sourceGroupId;
+      const targetExists =
+        targetGroupId !== sourceGroupId && current.groups.some((g) => g.id === targetGroupId);
+
+      if (!targetExists) {
+        const finalJob = updatedJob;
+        return {
+          ...current,
+          groups: current.groups.map((g) =>
+            g.id === sourceGroupId
+              ? { ...g, jobs: g.jobs.map((j) => (j.id === jobId ? finalJob : j)) }
+              : g,
+          ),
+        };
+      }
+
+      const movedJob = updatedJob;
+      return {
+        ...current,
+        groups: current.groups.map((g) => {
+          if (g.id === sourceGroupId) {
+            return { ...g, jobs: g.jobs.filter((j) => j.id !== jobId) };
+          }
+          if (g.id === targetGroupId) {
+            return { ...g, jobs: sortJobsByPosition([...g.jobs, movedJob]) };
+          }
+          return g;
+        }),
+      };
+    });
+
+    const apiPayload = {
+      ...(patch.title !== undefined ? { title: patch.title } : {}),
+      ...(patch.description !== undefined ? { description: patch.description } : {}),
+      ...(patch.status !== undefined ? { status: patch.status } : {}),
+      ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+      ...(patch.assigneeIds !== undefined ? { assigneeIds: patch.assigneeIds } : {}),
+      ...(patch.estimatedHours !== undefined ? { estimatedHours: patch.estimatedHours } : {}),
+      ...(patch.dailyHours !== undefined ? { dailyHours: patch.dailyHours } : {}),
+      ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
+      ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
+      ...(patch.groupId !== undefined ? { groupId: patch.groupId } : {}),
+      ...(patch.position !== undefined ? { position: patch.position } : {}),
+      ...(patch.columnValues !== undefined ? { columnValues: patch.columnValues } : {}),
+    };
+
+    void updateJob(jobId, apiPayload)
+      .then((res) => {
+        if (latestJobMutationSeqRef.current.get(jobId) !== mutationSeq) {
+          return;
+        }
+        setBoard((current) => {
+          if (!current) return current;
+          const serverJob = res.job;
+          const currentGroup = findGroupContainingJob(current, jobId);
+          const targetExists = current.groups.some((g) => g.id === serverJob.groupId);
+
+          if (!currentGroup || !targetExists || currentGroup.id === serverJob.groupId) {
+            return {
+              ...current,
+              groups: current.groups.map((g) => ({
+                ...g,
+                jobs: g.jobs.map((j) => (j.id === jobId ? serverJob : j)),
+              })),
+            };
+          }
+
+          return {
+            ...current,
+            groups: current.groups.map((g) => {
+              if (g.id === currentGroup.id) {
+                return { ...g, jobs: g.jobs.filter((j) => j.id !== jobId) };
+              }
+              if (g.id === serverJob.groupId) {
+                return { ...g, jobs: sortJobsByPosition([...g.jobs, serverJob]) };
+              }
+              return g;
+            }),
+          };
+        });
+      })
+      .catch((err: unknown) => {
+        if (latestJobMutationSeqRef.current.get(jobId) !== mutationSeq) {
+          pushToast('error', getErrorMessage(err, 'Erro ao atualizar job.'));
+          return;
+        }
+        if (previousJob) {
+          const restored = previousJob;
+          setBoard((current) => {
+            if (!current) return snapshot;
+            const currentGroup = findGroupContainingJob(current, jobId);
+            if (!currentGroup || currentGroup.id === restored.groupId) {
+              return {
+                ...current,
+                groups: current.groups.map((g) => ({
+                  ...g,
+                  jobs: g.jobs.map((j) => (j.id === jobId ? restored : j)),
+                })),
+              };
+            }
+            return {
+              ...current,
+              groups: current.groups.map((g) => {
+                if (g.id === currentGroup.id) {
+                  return { ...g, jobs: g.jobs.filter((j) => j.id !== jobId) };
+                }
+                if (g.id === restored.groupId) {
+                  return { ...g, jobs: sortJobsByPosition([...g.jobs, restored]) };
+                }
+                return g;
+              }),
+            };
+          });
+        } else {
+          setBoard(snapshot);
+        }
         pushToast('error', getErrorMessage(err, 'Erro ao atualizar job. Alteração revertida.'));
       });
   }
@@ -1135,18 +1661,18 @@ export function BoardPage({
     );
   }
 
-  function handleBulkAssignee(user: BoardUserSummary | null) {
-    const assigneeId = user ? user.id : null;
+  function handleBulkAssignees(nextAssignees: BoardUserSummary[]) {
+    const assigneeIds = nextAssignees.map((u) => u.id);
     void executeBulkAction(
-      (jobIds) => ({ jobIds, action: 'updateAssignee', assigneeId }),
+      (jobIds) => ({ jobIds, action: 'updateAssignee', assigneeIds }),
       (prev, idsSet) => ({
         ...prev,
         groups: prev.groups.map((g) => ({
           ...g,
-          jobs: g.jobs.map((j) => (idsSet.has(j.id) ? { ...j, assigneeId, assignee: user } : j)),
+          jobs: g.jobs.map((j) => (idsSet.has(j.id) ? { ...j, assignees: nextAssignees } : j)),
         })),
       }),
-      'Erro ao atribuir responsável aos jobs selecionados.',
+      'Erro ao atribuir responsáveis aos jobs selecionados.',
     );
   }
 
@@ -1235,17 +1761,19 @@ export function BoardPage({
 
   const filtersActive = hasActiveFilters(filters);
   const isDndEnabled = groupBy === 'group';
-  const selectedCount = selectedJobIds.size;
+  const selectedCount = activeView === 'table' ? selectedJobIds.size : 0;
 
   return (
     <div className={`mx-auto max-w-[1600px] space-y-6 ${selectedCount > 0 ? 'pb-24' : ''}`}>
       <BoardHeader
         board={board}
         users={users}
+        activeView={activeView}
         filters={filters}
         groupBy={groupBy}
         totalJobsCount={totalJobsCount}
         filteredJobsCount={filteredJobsCount}
+        canManageStructure={canManageStructure}
         onUpdateBoard={handleUpdateBoard}
         onFiltersChange={setFilters}
         onGroupByChange={setGroupBy}
@@ -1259,19 +1787,64 @@ export function BoardPage({
             Este board ainda não possui grupos
           </h3>
           <p className="mt-1 max-w-sm text-xs text-[#9CA3AF]">
-            Crie seções para organizar os jobs da pauta, como “A Fazer”, “Em Produção” e
-            “Concluído”.
+            {canManageStructure
+              ? 'Crie seções para organizar os jobs da pauta, como “A Fazer”, “Em Produção” e “Concluído”.'
+              : 'Aguarde um administrador ou gestor criar os grupos deste board.'}
           </p>
-          <button
-            type="button"
-            onClick={() => {
-              handleCreateGroup('A Fazer', '#579BFC');
-            }}
-            className="mt-4 rounded-lg bg-[#FACC15] px-4 py-2 text-xs font-semibold text-[#0E1012] hover:bg-[#EAB308]"
-          >
-            Criar primeiro grupo
-          </button>
+          {canManageStructure && (
+            <button
+              type="button"
+              onClick={() => {
+                handleCreateGroup('A Fazer', '#579BFC');
+              }}
+              className="mt-4 rounded-lg bg-[#FACC15] px-4 py-2 text-xs font-semibold text-[#0E1012] hover:bg-[#EAB308]"
+            >
+              Criar primeiro grupo
+            </button>
+          )}
         </div>
+      ) : activeView === 'dashboard' ? (
+        <BoardDashboardView
+          board={board}
+          filters={filters}
+          onClearFilters={() => {
+            setFilters(INITIAL_BOARD_FILTERS);
+          }}
+          onOpenJobDetails={handleOpenJobDetails}
+        />
+      ) : activeView === 'kanban' ? (
+        <BoardKanbanView
+          board={board}
+          filters={filters}
+          users={users}
+          canManageLabels={canManageStructure}
+          quickAddSignal={kanbanQuickAddSignal}
+          onClearFilters={() => {
+            setFilters(INITIAL_BOARD_FILTERS);
+          }}
+          onUpdateJob={handleUpdateJob}
+          onCreateJobInStatus={handleCreateJobInStatus}
+          onOpenJobDetails={handleOpenJobDetails}
+          onPreviewBoardUpdate={setBoard}
+          onCommitKanbanMove={handleCommitKanbanMove}
+          onCreateLabel={handleCreateLabel}
+          onUpdateLabel={handleUpdateLabel}
+          onDeleteLabel={handleDeleteLabel}
+        />
+      ) : activeView === 'float' ? (
+        <BoardTimelineView
+          board={board}
+          users={users}
+          filters={filters}
+          canManageStructure={canManageStructure}
+          currentUserId={currentUser?.id ?? null}
+          onClearFilters={() => {
+            setFilters(INITIAL_BOARD_FILTERS);
+          }}
+          onOpenJobDetails={handleOpenJobDetails}
+          onUpdateJob={handleUpdateJob}
+          onToast={pushToast}
+        />
       ) : sections.length === 0 && filtersActive ? (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-[#26292E] bg-[#16181A]/60 px-6 py-14 text-center">
           <SearchX className="h-9 w-9 text-[#6B7280]" />
@@ -1322,10 +1895,13 @@ export function BoardPage({
               <BoardGroupSection
                 key={section.id}
                 section={section}
+                columns={board.columns}
+                labels={board.labels}
                 users={users}
                 expandedJobIds={expandedJobIds}
                 selectedJobIds={selectedJobIds}
                 isDndEnabled={isDndEnabled}
+                canManageStructure={canManageStructure}
                 quickAddInputRef={
                   index === 0 && section.isRealGroup
                     ? (el) => {
@@ -1338,6 +1914,14 @@ export function BoardPage({
                 onRequestDeleteGroup={(id, name, jobsCount) => {
                   setGroupToDelete({ id, name, jobsCount });
                 }}
+                onCreateColumn={handleCreateColumn}
+                onUpdateColumn={handleUpdateColumn}
+                onRequestDeleteColumn={(column) => {
+                  setColumnToDelete(column);
+                }}
+                onCreateLabel={handleCreateLabel}
+                onUpdateLabel={handleUpdateLabel}
+                onDeleteLabel={handleDeleteLabel}
                 onCreateJob={handleCreateJob}
                 onToggleExpandJob={handleToggleExpandJob}
                 onToggleSelectJob={handleToggleSelectJob}
@@ -1359,6 +1943,7 @@ export function BoardPage({
               <JobDragOverlay
                 job={activeDragContext.job}
                 groupColor={activeDragContext.groupColor}
+                labels={board.labels}
               />
             ) : null}
           </DragOverlay>
@@ -1369,8 +1954,13 @@ export function BoardPage({
       <JobDetailsDrawer
         job={openJobContext?.job ?? null}
         group={openJobContext?.group ?? null}
+        columns={board.columns}
+        labels={board.labels}
+        canManageLabels={canManageStructure}
         users={users}
-        isModalBlockingEscape={jobToDelete !== null || isBulkDeleteConfirmOpen}
+        isModalBlockingEscape={
+          jobToDelete !== null || isBulkDeleteConfirmOpen || columnToDelete !== null
+        }
         onClose={() => {
           setOpenJobId(null);
         }}
@@ -1382,6 +1972,9 @@ export function BoardPage({
         onCreateStep={handleCreateStep}
         onUpdateStep={handleUpdateStep}
         onDeleteStep={handleDeleteStep}
+        onCreateLabel={handleCreateLabel}
+        onUpdateLabel={handleUpdateLabel}
+        onDeleteLabel={handleDeleteLabel}
         onSyncUpdatesCount={handleSyncUpdatesCount}
         onToast={pushToast}
       />
@@ -1390,6 +1983,7 @@ export function BoardPage({
       <BulkActionsBar
         selectedCount={selectedCount}
         groups={bulkTargetGroups}
+        labels={board.labels}
         users={users}
         isSubmitting={isBulkSubmitting}
         onClearSelection={() => {
@@ -1397,7 +1991,7 @@ export function BoardPage({
         }}
         onBulkStatus={handleBulkStatus}
         onBulkPriority={handleBulkPriority}
-        onBulkAssignee={handleBulkAssignee}
+        onBulkAssignees={handleBulkAssignees}
         onBulkMoveToGroup={handleBulkMoveToGroup}
         onRequestBulkDelete={() => {
           setIsBulkDeleteConfirmOpen(true);
@@ -1465,6 +2059,24 @@ export function BoardPage({
         onConfirm={handleConfirmDeleteGroup}
         onClose={() => {
           setGroupToDelete(null);
+        }}
+      />
+
+      {/* Delete Column Confirmation */}
+      <ConfirmModal
+        isOpen={columnToDelete !== null}
+        title={columnToDelete ? `Excluir coluna "${columnToDelete.name}"?` : 'Excluir coluna'}
+        description={
+          <p>
+            Esta ação removerá a coluna e todos os valores preenchidos nela nos jobs deste board
+            permanentemente.
+          </p>
+        }
+        confirmLabel="Excluir coluna"
+        variant="danger"
+        onConfirm={handleConfirmDeleteColumn}
+        onClose={() => {
+          setColumnToDelete(null);
         }}
       />
 

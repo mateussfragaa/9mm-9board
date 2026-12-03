@@ -73,9 +73,19 @@ export function FloatingPopover({
     }
 
     updatePosition();
+    const observer =
+      typeof ResizeObserver !== 'undefined' && popoverRef.current
+        ? new ResizeObserver(() => {
+            updatePosition();
+          })
+        : null;
+    if (observer && popoverRef.current) {
+      observer.observe(popoverRef.current);
+    }
     window.addEventListener('resize', updatePosition);
     window.addEventListener('scroll', updatePosition, true);
     return () => {
+      observer?.disconnect();
       window.removeEventListener('resize', updatePosition);
       window.removeEventListener('scroll', updatePosition, true);
     };

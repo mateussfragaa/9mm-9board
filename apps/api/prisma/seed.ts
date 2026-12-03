@@ -1,10 +1,10 @@
 import {
-  PrismaClient,
-  type BoardType,
-  type JobPriority,
-  type JobStatus,
-  type StepStatus,
-} from '@prisma/client';
+  DEFAULT_BOARD_COLUMNS,
+  DEFAULT_BOARD_LABELS,
+  type DefaultJobPriority,
+  type DefaultJobStatus,
+} from '@9board/shared';
+import { PrismaClient, type BoardType, type StepStatus } from '@prisma/client';
 
 const prisma = new PrismaClient();
 
@@ -25,8 +25,10 @@ interface SeedJob {
   id: string;
   title: string;
   description: string;
-  status: JobStatus;
-  priority: JobPriority;
+  status: DefaultJobStatus;
+  priority: DefaultJobPriority;
+  estimatedHours: number;
+  assigneeCount?: 1 | 2;
   position: number;
   startOffsetDays: number;
   dueOffsetDays: number;
@@ -83,6 +85,8 @@ const SEED_BOARDS: SeedBoard[] = [
               'Definir roteiro curto (30s) mostrando bastidores do estúdio e equipe de criação.',
             status: 'BACKLOG',
             priority: 'MEDIUM',
+            estimatedHours: 4,
+            assigneeCount: 1,
             position: 0,
             startOffsetDays: 0,
             dueOffsetDays: 3,
@@ -114,6 +118,8 @@ const SEED_BOARDS: SeedBoard[] = [
             description: 'Incluir novos cases de performance e métricas de alcance do Q3.',
             status: 'BACKLOG',
             priority: 'HIGH',
+            estimatedHours: 8,
+            assigneeCount: 1,
             position: 1,
             startOffsetDays: 1,
             dueOffsetDays: 5,
@@ -147,6 +153,8 @@ const SEED_BOARDS: SeedBoard[] = [
             description: 'Adaptar KV principal para Stories (9:16), Feed (4:5) e Banner Web.',
             status: 'IN_PROGRESS',
             priority: 'URGENT',
+            estimatedHours: 16,
+            assigneeCount: 2,
             position: 0,
             startOffsetDays: -1,
             dueOffsetDays: 1,
@@ -179,6 +187,8 @@ const SEED_BOARDS: SeedBoard[] = [
               'Consolidar Meta Ads, Google Ads e recomendações de verba para próximo mês.',
             status: 'IN_REVIEW',
             priority: 'HIGH',
+            estimatedHours: 12,
+            assigneeCount: 2,
             position: 1,
             startOffsetDays: -2,
             dueOffsetDays: 2,
@@ -218,6 +228,8 @@ const SEED_BOARDS: SeedBoard[] = [
               'Configuração de eventos Lead e Purchase via GTM + validação no Tag Assistant.',
             status: 'DONE',
             priority: 'MEDIUM',
+            estimatedHours: 4,
+            assigneeCount: 1,
             position: 0,
             startOffsetDays: -4,
             dueOffsetDays: -1,
@@ -261,6 +273,8 @@ const SEED_BOARDS: SeedBoard[] = [
             description: 'Apresentação de 2 rotas criativas (racional vs. emocional) com mockups.',
             status: 'WAITING_CLIENT',
             priority: 'HIGH',
+            estimatedHours: 6,
+            assigneeCount: 1,
             position: 0,
             startOffsetDays: -2,
             dueOffsetDays: 2,
@@ -299,6 +313,8 @@ const SEED_BOARDS: SeedBoard[] = [
             description: 'Vídeos curtos (15s) focados em gancho de dor nos primeiros 3 segundos.',
             status: 'IN_PROGRESS',
             priority: 'URGENT',
+            estimatedHours: 16,
+            assigneeCount: 2,
             position: 0,
             startOffsetDays: -1,
             dueOffsetDays: 3,
@@ -324,6 +340,8 @@ const SEED_BOARDS: SeedBoard[] = [
             description: 'Aguardando credenciais finais do webhook para publicar formulário.',
             status: 'BLOCKED',
             priority: 'HIGH',
+            estimatedHours: 8,
+            assigneeCount: 1,
             position: 1,
             startOffsetDays: 0,
             dueOffsetDays: 4,
@@ -356,10 +374,19 @@ const SEED_BOARDS: SeedBoard[] = [
 ];
 
 async function main(): Promise<void> {
-  const firstUser = await prisma.user.findFirst({
+  const users = await prisma.user.findMany({
+    where: { isActive: true },
     orderBy: { createdAt: 'asc' },
     select: { id: true, email: true, name: true },
+    take: 5,
   });
+
+  const firstUser =
+    users[0] ??
+    (await prisma.user.findFirst({
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, email: true, name: true },
+    }));
 
   if (!firstUser) {
     console.warn(
@@ -367,6 +394,8 @@ async function main(): Promise<void> {
     );
     return;
   }
+
+  const secondUser = users[1] ?? null;
 
   const firstSector = await prisma.group.findFirst({
     where: { isActive: true },
@@ -417,6 +446,11 @@ async function main(): Promise<void> {
       });
 
       for (const jobData of groupData.jobs) {
+        const desiredAssigneeIds =
+          jobData.assigneeCount === 2 && secondUser
+            ? [firstUser.id, secondUser.id]
+            : [firstUser.id];
+
         await prisma.job.upsert({
           where: { id: jobData.id },
           create: {
@@ -427,12 +461,15 @@ async function main(): Promise<void> {
             description: jobData.description,
             status: jobData.status,
             priority: jobData.priority,
-            assigneeId: firstUser.id,
+            estimatedHours: jobData.estimatedHours,
             sectorId: firstSector?.id ?? null,
             startDate: offsetDate(jobData.startOffsetDays),
             dueDate: offsetDate(jobData.dueOffsetDays),
             position: jobData.position,
             createdById: firstUser.id,
+            assignees: {
+              create: desiredAssigneeIds.map((userId) => ({ userId })),
+            },
           },
           update: {
             boardId: boardData.id,
@@ -441,9 +478,23 @@ async function main(): Promise<void> {
             description: jobData.description,
             status: jobData.status,
             priority: jobData.priority,
+            estimatedHours: jobData.estimatedHours,
             position: jobData.position,
           },
         });
+
+        const existingAssigneesCount = await prisma.jobAssignee.count({
+          where: { jobId: jobData.id },
+        });
+        if (existingAssigneesCount === 0 || (jobData.assigneeCount === 2 && secondUser)) {
+          await prisma.jobAssignee.createMany({
+            data: desiredAssigneeIds.map((userId) => ({
+              jobId: jobData.id,
+              userId,
+            })),
+            skipDuplicates: true,
+          });
+        }
 
         for (const stepData of jobData.steps) {
           await prisma.jobStep.upsert({
@@ -484,7 +535,55 @@ async function main(): Promise<void> {
     }
   }
 
-  console.log('[seed] Boards, grupos, jobs, subetapas e updates populados com sucesso.');
+  // Ensure all boards (seeded or pre-existing) have default columns and labels
+  const allBoards = await prisma.board.findMany({
+    select: {
+      id: true,
+      columns: { select: { id: true } },
+      labels: { select: { kind: true } },
+    },
+  });
+
+  for (const board of allBoards) {
+    if (board.columns.length === 0) {
+      await prisma.boardColumn.createMany({
+        data: DEFAULT_BOARD_COLUMNS.map((column) => ({
+          boardId: board.id,
+          name: column.name,
+          type: column.type,
+          position: column.position,
+        })),
+      });
+    }
+
+    const hasStatusLabels = board.labels.some((label) => label.kind === 'STATUS');
+    const hasPriorityLabels = board.labels.some((label) => label.kind === 'PRIORITY');
+
+    const missingLabels = DEFAULT_BOARD_LABELS.filter(
+      (label) =>
+        (label.kind === 'STATUS' && !hasStatusLabels) ||
+        (label.kind === 'PRIORITY' && !hasPriorityLabels),
+    );
+
+    if (missingLabels.length > 0) {
+      await prisma.boardLabel.createMany({
+        data: missingLabels.map((label) => ({
+          boardId: board.id,
+          kind: label.kind,
+          key: label.key,
+          label: label.label,
+          color: label.color,
+          position: label.position,
+          isDone: label.isDone,
+        })),
+        skipDuplicates: true,
+      });
+    }
+  }
+
+  console.log(
+    '[seed] Boards, grupos, colunas, etiquetas, jobs, subetapas e updates populados com sucesso.',
+  );
 }
 
 main()
