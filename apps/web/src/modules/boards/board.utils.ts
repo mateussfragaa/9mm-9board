@@ -1009,13 +1009,24 @@ export function buildBoardDashboardData(
 
 // --- Timeline / Float Utilities ---
 
-export type TimelineZoom = '2weeks' | 'month';
-export type TimelineGroupBy = 'assignee' | 'group';
+export type TimelineScale = 'week' | '2weeks';
+export type TimelineSortOrder = 'asc' | 'desc';
 export type TimelineBarDateMode = 'range' | 'due-only' | 'start-only';
+
+export const DAILY_CAPACITY_HOURS = 8;
+export const FLOAT_PX_PER_HOUR = 18;
+export const FLOAT_MIN_BLOCK_HEIGHT = 56;
+export const FLOAT_MAX_BLOCK_HEIGHT = 288;
+export const FLOAT_BLOCK_GAP = 4;
+export const FLOAT_OVERLOAD_BAR_HEIGHT = 22;
+export const FLOAT_ROW_PAD_TOP = 8;
+export const FLOAT_ROW_PAD_BOTTOM = 10;
+export const FLOAT_MIN_ROW_HEIGHT = 88;
 
 export interface TimelineDay {
   dateKey: string;
   dayNumber: string;
+  dayNumberShort: string;
   weekdayShort: string;
   weekdayInitial: string;
   monthShort: string;
@@ -1024,50 +1035,84 @@ export interface TimelineDay {
   isToday: boolean;
 }
 
-export interface TimelineBarItem {
-  job: JobItem;
-  group: KanbanGroupInfo;
-  startIndex: number;
-  endIndex: number;
-  laneIndex: number;
-  clippedLeft: boolean;
-  clippedRight: boolean;
-  rangeStartKey: string;
-  rangeEndKey: string;
-  dateMode: TimelineBarDateMode;
-  isOverdue: boolean;
-}
-
-export interface TimelineRow {
-  key: string;
-  kind: 'user' | 'unassigned' | 'group';
-  label: string;
-  color: string;
-  user: BoardUserSummary | null;
-  groupId: string | null;
-  bars: TimelineBarItem[];
-  laneCount: number;
-  jobsInPeriodCount: number;
-  totalScheduledCount: number;
-}
-
 export interface TimelineUnscheduledItem {
   job: JobItem;
   group: KanbanGroupInfo;
 }
 
-export interface BoardTimelineData {
+export interface FloatBlockSegment {
+  job: JobItem;
+  group: KanbanGroupInfo;
+  dateKey: string;
+  dayIndex: number;
+  dayHours: number;
+  totalJobHours: number;
+  usesDefaultHours: boolean;
+  rangeStartKey: string;
+  rangeEndKey: string;
+  dateMode: TimelineBarDateMode;
+  allocatedDaysCount: number;
+  isFirstAllocatedDay: boolean;
+  isLastAllocatedDay: boolean;
+  clippedLeft: boolean;
+  clippedRight: boolean;
+  continuesFromLeft: boolean;
+  continuesToRight: boolean;
+  topPx: number;
+  heightPx: number;
+  isOverdue: boolean;
+}
+
+export interface FloatDayCellData {
+  dateKey: string;
+  blocks: FloatBlockSegment[];
+  totalHours: number;
+  isOverloaded: boolean;
+}
+
+export interface FloatRow {
+  key: string;
+  kind: 'user' | 'unassigned';
+  label: string;
+  color: string;
+  user: BoardUserSummary | null;
+  dayCells: Record<string, FloatDayCellData>;
+  rowHeightPx: number;
+  totalHoursInPeriod: number;
+  jobsInPeriodCount: number;
+  totalScheduledCount: number;
+  hasOverload: boolean;
+}
+
+export interface FloatFilterPersonOption {
+  key: string;
+  kind: 'user' | 'unassigned';
+  label: string;
+  user: BoardUserSummary | null;
+}
+
+export interface BoardFloatData {
   days: TimelineDay[];
   periodLabel: string;
   windowStartKey: string;
   windowEndKey: string;
   todayIndex: number | null;
-  rows: TimelineRow[];
+  rows: FloatRow[];
+  filterPeopleOptions: FloatFilterPersonOption[];
   unscheduledJobs: TimelineUnscheduledItem[];
   totalFilteredJobs: number;
   totalScheduledJobs: number;
   visibleScheduledJobs: number;
   nearestScheduledDateKey: string | null;
+}
+
+export interface FloatBlockTheme {
+  backgroundColor: string;
+  borderColor: string;
+  accentColor: string;
+  titleColor: string;
+  subtitleColor: string;
+  isDone: boolean;
 }
 
 const WEEKDAY_SHORT_PT = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'] as const;
@@ -1085,20 +1130,6 @@ const MONTH_SHORT_PT = [
   'out',
   'nov',
   'dez',
-] as const;
-const MONTH_LONG_PT = [
-  'Janeiro',
-  'Fevereiro',
-  'Março',
-  'Abril',
-  'Maio',
-  'Junho',
-  'Julho',
-  'Agosto',
-  'Setembro',
-  'Outubro',
-  'Novembro',
-  'Dezembro',
 ] as const;
 
 function parseDateKeyParts(dateKey: string): { year: number; month: number; day: number } | null {
@@ -1118,17 +1149,81 @@ function localDateToDateKey(date: Date): string {
   return `${year}-${month}-${day}`;
 }
 
+function parseHexRgb(hex: string): { r: number; g: number; b: number } | null {
+  const clean = hex.trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return null;
+  return {
+    r: Number.parseInt(clean.slice(0, 2), 16),
+    g: Number.parseInt(clean.slice(2, 4), 16),
+    b: Number.parseInt(clean.slice(4, 6), 16),
+  };
+}
+
+function toHexByte(value: number): string {
+  return Math.max(0, Math.min(255, Math.round(value)))
+    .toString(16)
+    .padStart(2, '0');
+}
+
+export function mixHexColors(hexA: string, hexB: string, weightB: number): string {
+  const rgbA = parseHexRgb(hexA);
+  const rgbB = parseHexRgb(hexB);
+  if (!rgbA || !rgbB) return hexA;
+  const t = Math.max(0, Math.min(1, weightB));
+  const r = rgbA.r * (1 - t) + rgbB.r * t;
+  const g = rgbA.g * (1 - t) + rgbB.g * t;
+  const b = rgbA.b * (1 - t) + rgbB.b * t;
+  return `#${toHexByte(r)}${toHexByte(g)}${toHexByte(b)}`;
+}
+
+export function hexToRgba(hex: string, alpha: number): string {
+  const rgb = parseHexRgb(hex);
+  if (!rgb) return hex;
+  const a = Math.max(0, Math.min(1, alpha));
+  return `rgba(${String(rgb.r)}, ${String(rgb.g)}, ${String(rgb.b)}, ${String(a)})`;
+}
+
+function getWcagLuminance(hex: string): number {
+  const rgb = parseHexRgb(hex);
+  if (!rgb) return 0.2;
+  const toLinear = (c: number): number => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * toLinear(rgb.r) + 0.7152 * toLinear(rgb.g) + 0.0722 * toLinear(rgb.b);
+}
+
+export function getFloatBlockTheme(statusColor: string, isDone: boolean): FloatBlockTheme {
+  if (isDone) {
+    return {
+      backgroundColor: hexToRgba(statusColor, 0.13),
+      borderColor: hexToRgba(statusColor, 0.3),
+      accentColor: hexToRgba(statusColor, 0.55),
+      titleColor: '#9CA3AF',
+      subtitleColor: '#6B7280',
+      isDone: true,
+    };
+  }
+
+  const backgroundColor = mixHexColors(statusColor, '#121417', 0.1);
+  const borderColor = mixHexColors(statusColor, '#FFFFFF', 0.45);
+  const accentColor = mixHexColors(statusColor, '#FFFFFF', 0.65);
+  const useDarkText = getWcagLuminance(backgroundColor) > 0.28;
+
+  return {
+    backgroundColor,
+    borderColor,
+    accentColor,
+    titleColor: useDarkText ? '#0E1012' : '#FFFFFF',
+    subtitleColor: useDarkText ? 'rgba(14, 16, 18, 0.8)' : 'rgba(255, 255, 255, 0.88)',
+    isDone: false,
+  };
+}
+
 export function shiftDateKey(dateKey: string, deltaDays: number): string {
   const parts = parseDateKeyParts(dateKey);
   if (!parts) return dateKey;
   const d = new Date(parts.year, parts.month - 1, parts.day + deltaDays, 12, 0, 0);
-  return localDateToDateKey(d);
-}
-
-export function shiftMonthDateKey(dateKey: string, deltaMonths: number): string {
-  const parts = parseDateKeyParts(dateKey);
-  if (!parts) return dateKey;
-  const d = new Date(parts.year, parts.month - 1 + deltaMonths, 1, 12, 0, 0);
   return localDateToDateKey(d);
 }
 
@@ -1142,10 +1237,11 @@ export function getWeekStartDateKey(dateKey: string): string {
   return localDateToDateKey(d);
 }
 
-export function getMonthStartDateKey(dateKey: string): string {
+export function isWeekendDateKey(dateKey: string): boolean {
   const parts = parseDateKeyParts(dateKey);
-  if (!parts) return dateKey;
-  return `${String(parts.year)}-${String(parts.month).padStart(2, '0')}-01`;
+  if (!parts) return false;
+  const dow = new Date(parts.year, parts.month - 1, parts.day, 12, 0, 0).getDay();
+  return dow === 0 || dow === 6;
 }
 
 export function diffDateKeys(startKey: string, endKey: string): number {
@@ -1169,31 +1265,145 @@ export function formatDateKeyShort(dateKey: string): string {
   return `${String(parts.day).padStart(2, '0')}/${String(parts.month).padStart(2, '0')}`;
 }
 
-function buildTimelineWindowDays(
+export function formatFloatBlockHours(hours: number): string {
+  const rounded = Math.round(hours * 100) / 100;
+  if (Number.isInteger(rounded)) {
+    return `${String(rounded)}HS`;
+  }
+  return `${String(Number(rounded.toFixed(2)))}HS`;
+}
+
+export function formatFloatHoursCompact(hours: number): string {
+  const rounded = Math.round(hours * 100) / 100;
+  if (Number.isInteger(rounded)) {
+    return `${String(rounded)}h`;
+  }
+  return `${String(Number(rounded.toFixed(2)))}h`;
+}
+
+export function getFloatBlockHeightPx(dayHours: number): number {
+  const scaled = Math.round(dayHours * FLOAT_PX_PER_HOUR);
+  return Math.max(FLOAT_MIN_BLOCK_HEIGHT, Math.min(FLOAT_MAX_BLOCK_HEIGHT, scaled));
+}
+
+export function getJobDateSpan(job: JobItem): {
+  rangeStartKey: string;
+  rangeEndKey: string;
+  dateMode: TimelineBarDateMode;
+} | null {
+  const startKey = extractDateKey(job.startDate);
+  const dueKey = extractDateKey(job.dueDate);
+
+  if (startKey && dueKey) {
+    return {
+      rangeStartKey: startKey <= dueKey ? startKey : dueKey,
+      rangeEndKey: dueKey >= startKey ? dueKey : startKey,
+      dateMode: 'range',
+    };
+  }
+  if (dueKey) {
+    return {
+      rangeStartKey: dueKey,
+      rangeEndKey: dueKey,
+      dateMode: 'due-only',
+    };
+  }
+  if (startKey) {
+    return {
+      rangeStartKey: startKey,
+      rangeEndKey: startKey,
+      dateMode: 'start-only',
+    };
+  }
+  return null;
+}
+
+export function getJobAllocatedDayKeys(rangeStartKey: string, rangeEndKey: string): string[] {
+  const spanDays = Math.max(0, diffDateKeys(rangeStartKey, rangeEndKey));
+  const cappedSpan = Math.min(spanDays, 366);
+  const allDays: string[] = [];
+  const businessDays: string[] = [];
+
+  for (let i = 0; i <= cappedSpan; i += 1) {
+    const key = shiftDateKey(rangeStartKey, i);
+    allDays.push(key);
+    if (!isWeekendDateKey(key)) {
+      businessDays.push(key);
+    }
+  }
+
+  return businessDays.length > 0 ? businessDays : allDays;
+}
+
+export function distributeHoursAcrossDays(
+  totalHours: number,
+  dayKeys: ReadonlyArray<string>,
+): Map<string, number> {
+  const result = new Map<string, number>();
+  const count = dayKeys.length;
+  if (count === 0) return result;
+
+  const safeTotal = Math.max(0.25, totalHours);
+  const totalHalfHours = Math.round(safeTotal * 2);
+  const isHalfHourMultiple = Math.abs(safeTotal * 2 - totalHalfHours) < 1e-5;
+
+  if (isHalfHourMultiple && totalHalfHours >= count) {
+    const baseUnits = Math.floor(totalHalfHours / count);
+    const remainderUnits = totalHalfHours % count;
+    dayKeys.forEach((key, index) => {
+      // Slightly heavier at the end (e.g. 5 / 8 / 8 style or balanced)
+      const extra = index >= count - remainderUnits ? 1 : 0;
+      result.set(key, (baseUnits + extra) / 2);
+    });
+    return result;
+  }
+
+  const totalCents = Math.round(safeTotal * 100);
+  const baseCents = Math.floor(totalCents / count);
+  const remainderCents = totalCents % count;
+  dayKeys.forEach((key, index) => {
+    const extra = index >= count - remainderCents ? 1 : 0;
+    result.set(key, (baseCents + extra) / 100);
+  });
+  return result;
+}
+
+export function getNextEndDateKeyForExtend(rangeStartKey: string, rangeEndKey: string): string {
+  const currentSpan = getJobAllocatedDayKeys(rangeStartKey, rangeEndKey);
+  const usesBusinessDays = currentSpan.some((key) => !isWeekendDateKey(key));
+  let nextEnd = shiftDateKey(rangeEndKey, 1);
+  if (usesBusinessDays) {
+    while (isWeekendDateKey(nextEnd)) {
+      nextEnd = shiftDateKey(nextEnd, 1);
+    }
+  }
+  return nextEnd;
+}
+
+export function getPrevEndDateKeyForShorten(
+  rangeStartKey: string,
+  rangeEndKey: string,
+): string | null {
+  const currentSpan = getJobAllocatedDayKeys(rangeStartKey, rangeEndKey);
+  if (currentSpan.length <= 1) return null;
+  return currentSpan[currentSpan.length - 2] ?? null;
+}
+
+function buildFloatWindowDays(
   anchorDateKey: string,
-  zoom: TimelineZoom,
+  scale: TimelineScale,
+  hideWeekends: boolean,
   todayKey: string,
 ): { days: TimelineDay[]; periodLabel: string } {
-  let windowStartKey: string;
-  let dayCount: number;
-
-  if (zoom === 'month') {
-    const parts = parseDateKeyParts(anchorDateKey) ?? parseDateKeyParts(todayKey);
-    const year = parts?.year ?? new Date().getFullYear();
-    const month = parts?.month ?? new Date().getMonth() + 1;
-    windowStartKey = `${String(year)}-${String(month).padStart(2, '0')}-01`;
-    dayCount = new Date(year, month, 0, 12, 0, 0).getDate();
-  } else {
-    windowStartKey = getWeekStartDateKey(anchorDateKey);
-    dayCount = 14;
-  }
+  const windowStartKey = getWeekStartDateKey(anchorDateKey);
+  const dayCount = scale === 'week' ? 7 : 14;
 
   const startParts = parseDateKeyParts(windowStartKey);
   const startYear = startParts?.year ?? new Date().getFullYear();
   const startMonth = startParts?.month ?? new Date().getMonth() + 1;
   const startDay = startParts?.day ?? 1;
 
-  const days: TimelineDay[] = [];
+  const allDays: TimelineDay[] = [];
   for (let i = 0; i < dayCount; i += 1) {
     const date = new Date(startYear, startMonth - 1, startDay + i, 12, 0, 0);
     const dateKey = localDateToDateKey(date);
@@ -1201,9 +1411,10 @@ function buildTimelineWindowDays(
     const monthIdx = date.getMonth();
     const dayNum = date.getDate();
 
-    days.push({
+    allDays.push({
       dateKey,
       dayNumber: String(dayNum).padStart(2, '0'),
+      dayNumberShort: String(dayNum),
       weekdayShort: WEEKDAY_SHORT_PT[dow] ?? '',
       weekdayInitial: WEEKDAY_INITIAL_PT[dow] ?? '',
       monthShort: MONTH_SHORT_PT[monthIdx] ?? '',
@@ -1213,22 +1424,19 @@ function buildTimelineWindowDays(
     });
   }
 
+  const days = hideWeekends ? allDays.filter((day) => !day.isWeekend) : allDays;
+
   let periodLabel = '';
   const firstDay = days[0];
   const lastDay = days[days.length - 1];
   if (firstDay && lastDay) {
     const firstParts = parseDateKeyParts(firstDay.dateKey);
     const lastParts = parseDateKeyParts(lastDay.dateKey);
-    if (zoom === 'month' && firstParts) {
-      const monthName = MONTH_LONG_PT[firstParts.month - 1] ?? '';
-      periodLabel = `${monthName} ${String(firstParts.year)}`;
-    } else if (firstParts && lastParts) {
-      if (firstParts.year === lastParts.year && firstParts.month === lastParts.month) {
-        periodLabel = `${firstDay.dayNumber} – ${lastDay.dayNumber} ${lastDay.monthShort} ${String(lastParts.year)}`;
-      } else if (firstParts.year === lastParts.year) {
-        periodLabel = `${firstDay.dayNumber} ${firstDay.monthShort} – ${lastDay.dayNumber} ${lastDay.monthShort} ${String(lastParts.year)}`;
+    if (firstParts && lastParts) {
+      if (firstParts.year === lastParts.year) {
+        periodLabel = `${firstDay.dayNumberShort} ${firstDay.monthShort} – ${lastDay.dayNumberShort} ${lastDay.monthShort} ${String(lastParts.year)}`;
       } else {
-        periodLabel = `${firstDay.dayNumber} ${firstDay.monthShort} ${String(firstParts.year)} – ${lastDay.dayNumber} ${lastDay.monthShort} ${String(lastParts.year)}`;
+        periodLabel = `${firstDay.dayNumberShort} ${firstDay.monthShort} ${String(firstParts.year)} – ${lastDay.dayNumberShort} ${lastDay.monthShort} ${String(lastParts.year)}`;
       }
     }
   }
@@ -1236,83 +1444,252 @@ function buildTimelineWindowDays(
   return { days, periodLabel };
 }
 
-function packBarsIntoLanes(bars: ReadonlyArray<Omit<TimelineBarItem, 'laneIndex'>>): {
-  packed: TimelineBarItem[];
-  laneCount: number;
-} {
-  if (bars.length === 0) {
-    return { packed: [], laneCount: 1 };
-  }
-
-  const sorted = [...bars].sort(
-    (a, b) =>
-      a.startIndex - b.startIndex ||
-      b.endIndex - b.startIndex - (a.endIndex - a.startIndex) ||
-      a.job.position - b.job.position ||
-      a.job.createdAt.localeCompare(b.job.createdAt),
-  );
-
-  const laneLastEnd: number[] = [];
-  const packed: TimelineBarItem[] = [];
-
-  for (const bar of sorted) {
-    let assignedLane = -1;
-    for (let i = 0; i < laneLastEnd.length; i += 1) {
-      const end = laneLastEnd[i];
-      if (end !== undefined && end < bar.startIndex) {
-        assignedLane = i;
-        laneLastEnd[i] = bar.endIndex;
-        break;
-      }
-    }
-    if (assignedLane === -1) {
-      assignedLane = laneLastEnd.length;
-      laneLastEnd.push(bar.endIndex);
-    }
-    packed.push({ ...bar, laneIndex: assignedLane });
-  }
-
-  return {
-    packed,
-    laneCount: Math.max(1, laneLastEnd.length),
-  };
-}
-
-interface ScheduledJobEntry {
+interface ScheduledFloatEntry {
   job: JobItem;
   group: KanbanGroupInfo;
   rangeStartKey: string;
   rangeEndKey: string;
   dateMode: TimelineBarDateMode;
+  allocatedDays: string[];
+  hoursByDate: Map<string, number>;
+  totalJobHours: number;
+  usesDefaultHours: boolean;
   isOverdue: boolean;
-  visibleBar: Omit<TimelineBarItem, 'laneIndex'> | null;
+  isDone: boolean;
+  hasVisibleAllocation: boolean;
 }
 
-export function buildBoardTimelineData(
+interface PlacedInterval {
+  top: number;
+  bottom: number;
+}
+
+function buildRowLayout(
+  entries: ReadonlyArray<ScheduledFloatEntry>,
+  days: ReadonlyArray<TimelineDay>,
+): {
+  dayCells: Record<string, FloatDayCellData>;
+  rowHeightPx: number;
+  totalHoursInPeriod: number;
+  jobsInPeriodCount: number;
+  hasOverload: boolean;
+} {
+  const dayIndexByKey = new Map<string, number>();
+  days.forEach((day, idx) => {
+    dayIndexByKey.set(day.dateKey, idx);
+  });
+
+  const dayCells: Record<string, FloatDayCellData> = {};
+  for (const day of days) {
+    dayCells[day.dateKey] = {
+      dateKey: day.dateKey,
+      blocks: [],
+      totalHours: 0,
+      isOverloaded: false,
+    };
+  }
+
+  interface VisibleEntryMeta {
+    entry: ScheduledFloatEntry;
+    visibleDayIndices: number[];
+    firstVisIdx: number;
+    spanLength: number;
+  }
+
+  const visibleEntries: VisibleEntryMeta[] = [];
+  for (const entry of entries) {
+    const visibleDayIndices: number[] = [];
+    for (const dayKey of entry.allocatedDays) {
+      const idx = dayIndexByKey.get(dayKey);
+      if (idx !== undefined) {
+        visibleDayIndices.push(idx);
+      }
+    }
+    if (visibleDayIndices.length > 0) {
+      visibleDayIndices.sort((a, b) => a - b);
+      const firstVisIdx = visibleDayIndices[0] ?? 0;
+      const lastVisIdx = visibleDayIndices[visibleDayIndices.length - 1] ?? firstVisIdx;
+      visibleEntries.push({
+        entry,
+        visibleDayIndices,
+        firstVisIdx,
+        spanLength: lastVisIdx - firstVisIdx + 1,
+      });
+    }
+  }
+
+  // Sort earlier-starting, longer-spanning, active jobs first for clean multi-day alignment
+  visibleEntries.sort(
+    (a, b) =>
+      a.firstVisIdx - b.firstVisIdx ||
+      b.spanLength - a.spanLength ||
+      Number(a.entry.isDone) - Number(b.entry.isDone) ||
+      a.entry.job.position - b.entry.job.position ||
+      a.entry.job.createdAt.localeCompare(b.entry.job.createdAt),
+  );
+
+  const occupiedByDay = new Map<number, PlacedInterval[]>();
+  for (let i = 0; i < days.length; i += 1) {
+    occupiedByDay.set(i, []);
+  }
+
+  for (const meta of visibleEntries) {
+    const { entry, visibleDayIndices } = meta;
+    const allocatedSet = new Set(entry.allocatedDays);
+    const firstAllocatedKey = entry.allocatedDays[0] ?? entry.rangeStartKey;
+    const lastAllocatedKey =
+      entry.allocatedDays[entry.allocatedDays.length - 1] ?? entry.rangeEndKey;
+
+    const heightsByIdx = new Map<number, number>();
+    for (const idx of visibleDayIndices) {
+      const dayKey = days[idx]?.dateKey;
+      const hours = dayKey ? (entry.hoursByDate.get(dayKey) ?? 0) : 0;
+      heightsByIdx.set(idx, getFloatBlockHeightPx(hours));
+    }
+
+    // Find the lowest Y where every visible slice of this job fits without overlapping occupied blocks
+    let candidateTop = FLOAT_ROW_PAD_TOP;
+    let safetyCounter = 0;
+    while (safetyCounter < 500) {
+      safetyCounter += 1;
+      let nextConflictTop: number | null = null;
+
+      for (const idx of visibleDayIndices) {
+        const height = heightsByIdx.get(idx) ?? FLOAT_MIN_BLOCK_HEIGHT;
+        const candidateBottom = candidateTop + height;
+        const occupied = occupiedByDay.get(idx) ?? [];
+        for (const interval of occupied) {
+          if (
+            candidateTop < interval.bottom + FLOAT_BLOCK_GAP &&
+            candidateBottom + FLOAT_BLOCK_GAP > interval.top
+          ) {
+            const pushedTop = interval.bottom + FLOAT_BLOCK_GAP;
+            if (nextConflictTop === null || pushedTop < nextConflictTop) {
+              nextConflictTop = pushedTop;
+            }
+          }
+        }
+      }
+
+      if (nextConflictTop === null) {
+        break;
+      }
+      candidateTop = nextConflictTop;
+    }
+
+    for (const idx of visibleDayIndices) {
+      const dayObj = days[idx];
+      if (!dayObj) continue;
+      const dayHours = entry.hoursByDate.get(dayObj.dateKey) ?? 0;
+      const heightPx = heightsByIdx.get(idx) ?? FLOAT_MIN_BLOCK_HEIGHT;
+
+      const occupied = occupiedByDay.get(idx);
+      if (occupied) {
+        occupied.push({ top: candidateTop, bottom: candidateTop + heightPx });
+      }
+
+      const prevVisibleDay = idx > 0 ? days[idx - 1] : undefined;
+      const nextVisibleDay = idx < days.length - 1 ? days[idx + 1] : undefined;
+      const continuesFromLeft = prevVisibleDay ? allocatedSet.has(prevVisibleDay.dateKey) : false;
+      const continuesToRight = nextVisibleDay ? allocatedSet.has(nextVisibleDay.dateKey) : false;
+
+      const cell = dayCells[dayObj.dateKey];
+      if (cell) {
+        cell.totalHours = Math.round((cell.totalHours + dayHours) * 100) / 100;
+        cell.blocks.push({
+          job: entry.job,
+          group: entry.group,
+          dateKey: dayObj.dateKey,
+          dayIndex: idx,
+          dayHours,
+          totalJobHours: entry.totalJobHours,
+          usesDefaultHours: entry.usesDefaultHours,
+          rangeStartKey: entry.rangeStartKey,
+          rangeEndKey: entry.rangeEndKey,
+          dateMode: entry.dateMode,
+          allocatedDaysCount: entry.allocatedDays.length,
+          isFirstAllocatedDay: dayObj.dateKey === firstAllocatedKey,
+          isLastAllocatedDay: dayObj.dateKey === lastAllocatedKey,
+          clippedLeft: entry.rangeStartKey < (days[0]?.dateKey ?? entry.rangeStartKey),
+          clippedRight: entry.rangeEndKey > (days[days.length - 1]?.dateKey ?? entry.rangeEndKey),
+          continuesFromLeft,
+          continuesToRight,
+          topPx: candidateTop,
+          heightPx,
+          isOverdue: entry.isOverdue,
+        });
+      }
+    }
+  }
+
+  let maxBottomPx = FLOAT_ROW_PAD_TOP;
+  let totalHoursInPeriod = 0;
+  let hasOverload = false;
+
+  for (const day of days) {
+    const cell = dayCells[day.dateKey];
+    if (!cell) continue;
+    cell.isOverloaded = cell.totalHours > DAILY_CAPACITY_HOURS + 1e-6;
+    if (cell.isOverloaded) {
+      hasOverload = true;
+    }
+    totalHoursInPeriod = Math.round((totalHoursInPeriod + cell.totalHours) * 100) / 100;
+
+    let cellMaxBottom = FLOAT_ROW_PAD_TOP;
+    for (const block of cell.blocks) {
+      const bottom = block.topPx + block.heightPx;
+      if (bottom > cellMaxBottom) {
+        cellMaxBottom = bottom;
+      }
+    }
+    if (cell.isOverloaded) {
+      cellMaxBottom += FLOAT_OVERLOAD_BAR_HEIGHT + 6;
+    }
+    if (cellMaxBottom > maxBottomPx) {
+      maxBottomPx = cellMaxBottom;
+    }
+  }
+
+  const rowHeightPx = Math.max(FLOAT_MIN_ROW_HEIGHT, maxBottomPx + FLOAT_ROW_PAD_BOTTOM);
+
+  return {
+    dayCells,
+    rowHeightPx,
+    totalHoursInPeriod,
+    jobsInPeriodCount: visibleEntries.length,
+    hasOverload,
+  };
+}
+
+export function buildBoardFloatData(
   board: BoardDetail,
   users: ReadonlyArray<BoardUserSummary>,
   filters: BoardFiltersState,
   options: {
     anchorDateKey: string;
-    zoom: TimelineZoom;
-    groupBy: TimelineGroupBy;
+    scale: TimelineScale;
+    hideWeekends: boolean;
+    selectedPersonKeys: ReadonlyArray<string>;
+    sortOrder: TimelineSortOrder;
     includeAllUsers?: boolean;
     currentUserId?: string | null;
   },
-): BoardTimelineData {
+): BoardFloatData {
   const todayKey = getTodayDateKey();
   const includeAllUsers = options.includeAllUsers ?? true;
-  const { days, periodLabel } = buildTimelineWindowDays(
+  const { days, periodLabel } = buildFloatWindowDays(
     options.anchorDateKey,
-    options.zoom,
+    options.scale,
+    options.hideWeekends,
     todayKey,
   );
   const windowStartKey = days[0]?.dateKey ?? todayKey;
   const windowEndKey = days[days.length - 1]?.dateKey ?? todayKey;
+  const visibleDaySet = new Set(days.map((d) => d.dateKey));
   const todayIdxRaw = days.findIndex((d) => d.isToday);
   const todayIndex = todayIdxRaw >= 0 ? todayIdxRaw : null;
 
-  const scheduledEntries: ScheduledJobEntry[] = [];
+  const scheduledEntries: ScheduledFloatEntry[] = [];
   const unscheduledJobs: TimelineUnscheduledItem[] = [];
   let totalFilteredJobs = 0;
   let visibleScheduledJobs = 0;
@@ -1330,57 +1707,30 @@ export function buildBoardTimelineData(
       if (!matchesJobFilters(job, filters)) continue;
       totalFilteredJobs += 1;
 
-      const startKey = extractDateKey(job.startDate);
-      const dueKey = extractDateKey(job.dueDate);
-
-      let rangeStartKey: string;
-      let rangeEndKey: string;
-      let dateMode: TimelineBarDateMode;
-
-      if (startKey && dueKey) {
-        rangeStartKey = startKey <= dueKey ? startKey : dueKey;
-        rangeEndKey = dueKey >= startKey ? dueKey : startKey;
-        dateMode = 'range';
-      } else if (dueKey) {
-        rangeStartKey = dueKey;
-        rangeEndKey = dueKey;
-        dateMode = 'due-only';
-      } else if (startKey) {
-        rangeStartKey = startKey;
-        rangeEndKey = startKey;
-        dateMode = 'start-only';
-      } else {
+      const span = getJobDateSpan(job);
+      if (!span) {
         unscheduledJobs.push({ job, group: groupInfo });
         continue;
       }
 
-      const isOverdue =
-        !isJobStatusDone(job.status, board.labels) && dueKey !== null && dueKey < todayKey;
+      const { rangeStartKey, rangeEndKey, dateMode } = span;
+      const isDone = isJobStatusDone(job.status, board.labels);
+      const dueKey = extractDateKey(job.dueDate);
+      const isOverdue = !isDone && dueKey !== null && dueKey < todayKey;
+
       const dist = Math.abs(diffDateKeys(windowStartKey, rangeStartKey));
       if (dist < nearestDistance) {
         nearestDistance = dist;
         nearestScheduledDateKey = rangeStartKey;
       }
 
-      let visibleBar: Omit<TimelineBarItem, 'laneIndex'> | null = null;
-      if (rangeEndKey >= windowStartKey && rangeStartKey <= windowEndKey) {
-        const clippedLeft = rangeStartKey < windowStartKey;
-        const clippedRight = rangeEndKey > windowEndKey;
-        const startIndex = Math.max(0, diffDateKeys(windowStartKey, rangeStartKey));
-        const endIndex = Math.min(days.length - 1, diffDateKeys(windowStartKey, rangeEndKey));
+      const allocatedDays = getJobAllocatedDayKeys(rangeStartKey, rangeEndKey);
+      const totalJobHours = job.estimatedHours ?? DAILY_CAPACITY_HOURS;
+      const usesDefaultHours = job.estimatedHours === null;
+      const hoursByDate = distributeHoursAcrossDays(totalJobHours, allocatedDays);
+      const hasVisibleAllocation = allocatedDays.some((dayKey) => visibleDaySet.has(dayKey));
 
-        visibleBar = {
-          job,
-          group: groupInfo,
-          startIndex,
-          endIndex,
-          clippedLeft,
-          clippedRight,
-          rangeStartKey,
-          rangeEndKey,
-          dateMode,
-          isOverdue,
-        };
+      if (hasVisibleAllocation) {
         visibleScheduledJobs += 1;
       }
 
@@ -1390,147 +1740,141 @@ export function buildBoardTimelineData(
         rangeStartKey,
         rangeEndKey,
         dateMode,
+        allocatedDays,
+        hoursByDate,
+        totalJobHours,
+        usesDefaultHours,
         isOverdue,
-        visibleBar,
+        isDone,
+        hasVisibleAllocation,
       });
     }
   }
 
-  const filtersActive = hasActiveFilters(filters);
-  const rows: TimelineRow[] = [];
-
-  if (options.groupBy === 'group') {
-    for (const group of board.groups) {
-      const entries = scheduledEntries.filter((entry) => entry.group.id === group.id);
-      if (filtersActive && entries.length === 0) continue;
-
-      const rawBars = entries
-        .map((e) => e.visibleBar)
-        .filter((b): b is Omit<TimelineBarItem, 'laneIndex'> => b !== null);
-      const { packed, laneCount } = packBarsIntoLanes(rawBars);
-
-      rows.push({
-        key: `group:${group.id}`,
-        kind: 'group',
-        label: group.name,
-        color: group.color,
-        user: null,
-        groupId: group.id,
-        bars: packed,
-        laneCount,
-        jobsInPeriodCount: packed.length,
-        totalScheduledCount: entries.length,
-      });
+  const userMap = new Map<string, BoardUserSummary>();
+  for (const u of users) {
+    userMap.set(u.id, u);
+  }
+  for (const entry of scheduledEntries) {
+    for (const assignee of entry.job.assignees) {
+      if (!userMap.has(assignee.id)) {
+        userMap.set(assignee.id, assignee);
+      }
     }
-  } else {
-    // groupBy === 'assignee'
-    const userMap = new Map<string, BoardUserSummary>();
-    for (const u of users) {
-      userMap.set(u.id, u);
+  }
+  for (const unsched of unscheduledJobs) {
+    for (const assignee of unsched.job.assignees) {
+      if (!userMap.has(assignee.id)) {
+        userMap.set(assignee.id, assignee);
+      }
     }
-    for (const entry of scheduledEntries) {
+  }
+
+  const entriesByUserId = new Map<string, ScheduledFloatEntry[]>();
+  const unassignedEntries: ScheduledFloatEntry[] = [];
+
+  for (const entry of scheduledEntries) {
+    if (entry.job.assignees.length > 0) {
       for (const assignee of entry.job.assignees) {
-        if (!userMap.has(assignee.id)) {
-          userMap.set(assignee.id, assignee);
+        const list = entriesByUserId.get(assignee.id);
+        if (list) {
+          list.push(entry);
+        } else {
+          entriesByUserId.set(assignee.id, [entry]);
         }
       }
+    } else {
+      unassignedEntries.push(entry);
     }
-    for (const unsched of unscheduledJobs) {
-      for (const assignee of unsched.job.assignees) {
-        if (!userMap.has(assignee.id)) {
-          userMap.set(assignee.id, assignee);
-        }
-      }
-    }
+  }
 
-    const entriesByUserId = new Map<string, ScheduledJobEntry[]>();
-    const unassignedEntries: ScheduledJobEntry[] = [];
+  const sortedUsers = Array.from(userMap.values()).sort((a, b) => {
+    const cmp = a.name.localeCompare(b.name, 'pt-BR');
+    return options.sortOrder === 'desc' ? -cmp : cmp;
+  });
 
-    for (const entry of scheduledEntries) {
-      if (entry.job.assignees.length > 0) {
-        for (const assignee of entry.job.assignees) {
-          const list = entriesByUserId.get(assignee.id);
-          if (list) {
-            list.push(entry);
-          } else {
-            entriesByUserId.set(assignee.id, [entry]);
-          }
-        }
-      } else {
-        unassignedEntries.push(entry);
-      }
-    }
+  const filtersActive = hasActiveFilters(filters);
+  const specificAssigneeId =
+    filters.assigneeId !== 'ALL' && filters.assigneeId !== 'UNASSIGNED' ? filters.assigneeId : null;
 
-    const sortedUsers = Array.from(userMap.values()).sort((a, b) =>
-      a.name.localeCompare(b.name, 'pt-BR'),
-    );
+  const filterPeopleOptions: FloatFilterPersonOption[] = Array.from(userMap.values())
+    .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'))
+    .map((user) => ({
+      key: `user:${user.id}`,
+      kind: 'user' as const,
+      label: user.name,
+      user,
+    }));
 
-    const specificAssigneeId =
-      filters.assigneeId !== 'ALL' && filters.assigneeId !== 'UNASSIGNED'
-        ? filters.assigneeId
-        : null;
+  if (unassignedEntries.length > 0) {
+    filterPeopleOptions.push({
+      key: 'user:unassigned',
+      kind: 'unassigned',
+      label: 'Sem responsável',
+      user: null,
+    });
+  }
 
-    if (filters.assigneeId !== 'UNASSIGNED') {
-      for (const user of sortedUsers) {
-        if (specificAssigneeId && user.id !== specificAssigneeId) continue;
-        const entries = entriesByUserId.get(user.id) ?? [];
-        const hasVisibleJobs = entries.length > 0;
-        const isCurrentUserRow =
-          options.currentUserId !== undefined &&
-          options.currentUserId !== null &&
-          user.id === options.currentUserId;
+  const selectedSet = new Set(options.selectedPersonKeys);
+  const hasPersonFilter = selectedSet.size > 0;
+  const rows: FloatRow[] = [];
 
-        if (filtersActive && !specificAssigneeId && !hasVisibleJobs) continue;
-        if (!includeAllUsers && !hasVisibleJobs && !isCurrentUserRow) continue;
+  if (filters.assigneeId !== 'UNASSIGNED') {
+    for (const user of sortedUsers) {
+      const rowKey = `user:${user.id}`;
+      if (specificAssigneeId && user.id !== specificAssigneeId) continue;
+      if (hasPersonFilter && !selectedSet.has(rowKey)) continue;
 
-        const rawBars = entries
-          .map((e) => e.visibleBar)
-          .filter((b): b is Omit<TimelineBarItem, 'laneIndex'> => b !== null);
-        const { packed, laneCount } = packBarsIntoLanes(rawBars);
+      const entries = entriesByUserId.get(user.id) ?? [];
+      const hasScheduledJobs = entries.length > 0;
+      const isCurrentUserRow =
+        options.currentUserId !== undefined &&
+        options.currentUserId !== null &&
+        user.id === options.currentUserId;
 
-        rows.push({
-          key: `user:${user.id}`,
-          kind: 'user',
-          label: user.name,
-          color: getAvatarAccentColor(user.id),
-          user,
-          groupId: null,
-          bars: packed,
-          laneCount,
-          jobsInPeriodCount: packed.length,
-          totalScheduledCount: entries.length,
-        });
-      }
-    }
+      if (!hasPersonFilter && filtersActive && !specificAssigneeId && !hasScheduledJobs) continue;
+      if (!hasPersonFilter && !includeAllUsers && !hasScheduledJobs && !isCurrentUserRow) continue;
 
-    const hasUnassignedScheduled = unassignedEntries.length > 0;
-    const hasUnassignedInBoard = board.groups.some((g) =>
-      g.jobs.some((j) => j.assignees.length === 0 && matchesJobFilters(j, filters)),
-    );
-
-    if (
-      filters.assigneeId === 'UNASSIGNED' ||
-      (filters.assigneeId === 'ALL' &&
-        (hasUnassignedScheduled || (!filtersActive && hasUnassignedInBoard)))
-    ) {
-      const rawBars = unassignedEntries
-        .map((e) => e.visibleBar)
-        .filter((b): b is Omit<TimelineBarItem, 'laneIndex'> => b !== null);
-      const { packed, laneCount } = packBarsIntoLanes(rawBars);
+      const layout = buildRowLayout(entries, days);
 
       rows.push({
-        key: 'user:unassigned',
-        kind: 'unassigned',
-        label: 'Sem responsável',
-        color: '#64748B',
-        user: null,
-        groupId: null,
-        bars: packed,
-        laneCount,
-        jobsInPeriodCount: packed.length,
-        totalScheduledCount: unassignedEntries.length,
+        key: rowKey,
+        kind: 'user',
+        label: user.name,
+        color: getAvatarAccentColor(user.id),
+        user,
+        dayCells: layout.dayCells,
+        rowHeightPx: layout.rowHeightPx,
+        totalHoursInPeriod: layout.totalHoursInPeriod,
+        jobsInPeriodCount: layout.jobsInPeriodCount,
+        totalScheduledCount: entries.length,
+        hasOverload: layout.hasOverload,
       });
     }
+  }
+
+  const hasUnassignedScheduled = unassignedEntries.length > 0;
+  const showUnassignedRow =
+    filters.assigneeId === 'UNASSIGNED' ||
+    (filters.assigneeId === 'ALL' &&
+      hasUnassignedScheduled &&
+      (!hasPersonFilter || selectedSet.has('user:unassigned')));
+
+  if (showUnassignedRow) {
+    const layout = buildRowLayout(unassignedEntries, days);
+    rows.push({
+      key: 'user:unassigned',
+      kind: 'unassigned',
+      label: 'Sem responsável',
+      color: '#64748B',
+      user: null,
+      dayCells: layout.dayCells,
+      rowHeightPx: layout.rowHeightPx,
+      totalHoursInPeriod: layout.totalHoursInPeriod,
+      jobsInPeriodCount: layout.jobsInPeriodCount,
+      totalScheduledCount: unassignedEntries.length,
+      hasOverload: layout.hasOverload,
+    });
   }
 
   return {
@@ -1540,6 +1884,7 @@ export function buildBoardTimelineData(
     windowEndKey,
     todayIndex,
     rows,
+    filterPeopleOptions,
     unscheduledJobs,
     totalFilteredJobs,
     totalScheduledJobs: scheduledEntries.length,

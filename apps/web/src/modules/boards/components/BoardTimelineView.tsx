@@ -1,17 +1,38 @@
 import type { BoardDetail, BoardUserSummary, JobItem } from '@9board/shared';
 import {
+  DndContext,
+  DragOverlay,
+  PointerSensor,
+  pointerWithin,
+  useDraggable,
+  useDroppable,
+  useSensor,
+  useSensors,
+  type CollisionDetection,
+  type DragEndEvent,
+  type DragOverEvent,
+  type DragStartEvent,
+} from '@dnd-kit/core';
+import {
   AlertTriangle,
+  ArrowDownZA,
+  ArrowUpAZ,
+  Briefcase,
   Calendar,
   CalendarOff,
   CalendarPlus,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Flag,
   GripVertical,
-  Layers,
   Lock,
+  Minus,
+  Plus,
   RotateCcw,
+  Search,
   SearchX,
   UserX,
   Users,
@@ -23,29 +44,41 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  buildBoardTimelineData,
+  buildBoardFloatData,
+  DAILY_CAPACITY_HOURS,
   diffDateKeys,
+  FLOAT_OVERLOAD_BAR_HEIGHT,
   formatDateKeyFull,
   formatDateKeyShort,
+  formatEstimatedHours,
+  formatFloatBlockHours,
+  formatFloatHoursCompact,
   getBoardLabelsByKind,
-  getMonthStartDateKey,
+  getFloatBlockTheme,
+  getJobAllocatedDayKeys,
+  getNextEndDateKeyForExtend,
+  getPrevEndDateKeyForShorten,
   getTodayDateKey,
   hasActiveFilters,
   resolveLabelMeta,
   shiftDateKey,
-  shiftMonthDateKey,
   toDueDateIso,
   type BoardFiltersState,
+  type FloatBlockSegment,
+  type FloatDayCellData,
+  type FloatRow,
   type KanbanGroupInfo,
-  type TimelineBarItem,
-  type TimelineGroupBy,
-  type TimelineRow,
-  type TimelineZoom,
+  type TimelineBarDateMode,
+  type TimelineDay,
+  type TimelineScale,
+  type TimelineSortOrder,
 } from '../board.utils';
+import { FloatingPopover } from './FloatingPopover';
 import type { JobUpdatePatch } from './JobRow';
 import { AssigneeAvatarGroup, UserAvatar } from './UserAvatar';
 
@@ -61,8 +94,48 @@ interface BoardTimelineViewProps {
   onToast?: (type: 'error' | 'success', message: string) => void;
 }
 
-interface HoveredBarState {
-  bar: TimelineBarItem;
+type FloatDraggableData =
+  | {
+      kind: 'scheduled-job';
+      job: JobItem;
+      group: KanbanGroupInfo;
+      sourceRowKey: string;
+      grabDateKey: string;
+      rangeStartKey: string;
+      rangeEndKey: string;
+      dateMode: TimelineBarDateMode;
+    }
+  | {
+      kind: 'unscheduled-job';
+      job: JobItem;
+      group: KanbanGroupInfo;
+    };
+
+interface FloatDroppableCellData {
+  kind: 'float-cell';
+  rowKey: string;
+  rowKind: 'user' | 'unassigned';
+  rowLabel: string;
+  user: BoardUserSummary | null;
+  dateKey: string;
+}
+
+interface ResizeSession {
+  mode: 'resize-start' | 'resize-end';
+  job: JobItem;
+  rowKey: string;
+  rangeStartKey: string;
+  rangeEndKey: string;
+  dateMode: TimelineBarDateMode;
+  startClientX: number;
+  currentClientX: number;
+  currentClientY: number;
+  activated: boolean;
+}
+
+interface HoveredBlockState {
+  segment: FloatBlockSegment;
+  rowKey: string;
   rect: {
     top: number;
     bottom: number;
@@ -72,314 +145,81 @@ interface HoveredBarState {
   };
 }
 
-type TimelineDragSession =
-  | {
-      mode: 'move';
-      jobId: string;
-      bar: TimelineBarItem;
-      initialRowKey: string;
-      grabDayIndex: number;
-      startClientX: number;
-      startClientY: number;
-      currentClientX: number;
-      currentClientY: number;
-      activated: boolean;
-    }
-  | {
-      mode: 'resize-start' | 'resize-end';
-      jobId: string;
-      bar: TimelineBarItem;
-      initialRowKey: string;
-      startClientX: number;
-      startClientY: number;
-      currentClientX: number;
-      currentClientY: number;
-      activated: boolean;
-    }
-  | {
-      mode: 'schedule-unscheduled';
-      job: JobItem;
-      group: KanbanGroupInfo;
-      startClientX: number;
-      startClientY: number;
-      currentClientX: number;
-      currentClientY: number;
-      activated: boolean;
-    };
-
-interface TimelineDragPreview {
-  targetRow: TimelineRow | null;
-  newRangeStartKey: string;
-  newRangeEndKey: string;
-  visStartIndex: number;
-  visEndIndex: number;
-  isWithinWindow: boolean;
-  clippedLeft: boolean;
-  clippedRight: boolean;
+interface DropPreviewInfo {
+  targetRowKey: string | null;
+  targetRowLabel: string | null;
+  newStartKey: string;
+  newEndKey: string;
+  allocatedDaySet: Set<string>;
   deltaDays: number;
-  durationDays: number;
   datesChanged: boolean;
   rowChanged: boolean;
-  hasChanges: boolean;
-  isReassignBlocked: boolean;
-  isDropBlocked: boolean;
+  isBlocked: boolean;
   blockedMessage: string | null;
 }
 
-const ROW_PAD_Y = 10;
-const BAR_HEIGHT = 34;
-const BAR_GAP = 6;
-const MIN_ROW_HEIGHT = 58;
+function isFloatDraggableData(value: unknown): value is FloatDraggableData {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as { kind?: unknown };
+  return candidate.kind === 'scheduled-job' || candidate.kind === 'unscheduled-job';
+}
 
-function clampDayIndex(clientX: number, trackRect: DOMRect, totalDays: number): number {
+function isFloatDroppableCellData(value: unknown): value is FloatDroppableCellData {
+  if (!value || typeof value !== 'object') return false;
+  return (value as { kind?: unknown }).kind === 'float-cell';
+}
+
+function clampVisibleDayIndex(clientX: number, trackRect: DOMRect, totalDays: number): number {
   if (totalDays <= 0 || trackRect.width <= 0) return 0;
   const dayWidth = trackRect.width / totalDays;
   const rawIndex = Math.floor((clientX - trackRect.left) / dayWidth);
   return Math.max(0, Math.min(totalDays - 1, rawIndex));
 }
 
-function findRowAtClientY(
-  clientY: number,
-  rows: ReadonlyArray<TimelineRow>,
-  rowElMap: Map<string, HTMLDivElement>,
-): TimelineRow | null {
-  for (const row of rows) {
-    const el = rowElMap.get(row.key);
-    if (!el) continue;
-    const rect = el.getBoundingClientRect();
-    if (clientY >= rect.top && clientY <= rect.bottom) {
-      return row;
-    }
+function buildUpdatedAssigneesForRowMove(
+  job: JobItem,
+  sourceRowKey: string,
+  targetCell: FloatDroppableCellData,
+): { assigneeIds: string[]; assignees: BoardUserSummary[] } | null {
+  if (targetCell.rowKind === 'user' && targetCell.user) {
+    const targetUser = targetCell.user;
+    const sourceUserId = sourceRowKey.startsWith('user:') ? sourceRowKey.slice(5) : null;
+    const withoutSource =
+      sourceUserId && sourceUserId !== 'unassigned'
+        ? job.assignees.filter((a) => a.id !== sourceUserId)
+        : job.assignees;
+    const nextAssignees = withoutSource.some((a) => a.id === targetUser.id)
+      ? withoutSource
+      : [...withoutSource, targetUser];
+    return {
+      assigneeIds: nextAssignees.map((u) => u.id),
+      assignees: nextAssignees,
+    };
   }
+
+  if (targetCell.rowKind === 'unassigned') {
+    return {
+      assigneeIds: [],
+      assignees: [],
+    };
+  }
+
   return null;
 }
 
-function computeTimelineDragPreview(params: {
-  drag: TimelineDragSession;
-  rows: ReadonlyArray<TimelineRow>;
-  days: ReadonlyArray<{ dateKey: string }>;
-  windowStartKey: string;
-  windowEndKey: string;
-  groupBy: TimelineGroupBy;
-  canManageStructure: boolean;
-  currentUserId: string | null;
-  trackRect: DOMRect | null;
-  containerRect: DOMRect | null;
-  stickyRight: number;
-  rowElMap: Map<string, HTMLDivElement>;
-}): TimelineDragPreview | null {
-  const {
-    drag,
-    rows,
-    days,
-    windowStartKey,
-    windowEndKey,
-    groupBy,
-    canManageStructure,
-    currentUserId,
-    trackRect,
-    containerRect,
-    stickyRight,
-    rowElMap,
-  } = params;
+function FloatBlockTooltip({ hovered, board }: { hovered: HoveredBlockState; board: BoardDetail }) {
+  const { segment, rect } = hovered;
+  const statusMeta = resolveLabelMeta(board.labels, 'STATUS', segment.job.status);
+  const priorityMeta = resolveLabelMeta(board.labels, 'PRIORITY', segment.job.priority);
 
-  const totalDays = days.length;
-  if (!drag.activated || totalDays === 0 || !trackRect || trackRect.width <= 0) {
-    return null;
-  }
-
-  if (drag.mode === 'schedule-unscheduled') {
-    const isOverTrackX =
-      containerRect !== null &&
-      drag.currentClientX >= Math.max(trackRect.left, stickyRight) &&
-      drag.currentClientX <= Math.min(trackRect.right, containerRect.right);
-
-    const hoveredRow = findRowAtClientY(drag.currentClientY, rows, rowElMap);
-    if (!isOverTrackX || !hoveredRow) {
-      return {
-        targetRow: null,
-        newRangeStartKey: windowStartKey,
-        newRangeEndKey: windowStartKey,
-        visStartIndex: 0,
-        visEndIndex: 0,
-        isWithinWindow: false,
-        clippedLeft: false,
-        clippedRight: false,
-        deltaDays: 0,
-        durationDays: 1,
-        datesChanged: false,
-        rowChanged: false,
-        hasChanges: false,
-        isReassignBlocked: false,
-        isDropBlocked: false,
-        blockedMessage: null,
-      };
-    }
-
-    const dayIdx = clampDayIndex(drag.currentClientX, trackRect, totalDays);
-    const dateKey = days[dayIdx]?.dateKey ?? windowStartKey;
-    const rowAssigneeId = hoveredRow.kind === 'user' ? (hoveredRow.user?.id ?? null) : null;
-    const isAlreadyAssignedToRow =
-      hoveredRow.kind === 'user' &&
-      rowAssigneeId !== null &&
-      drag.job.assignees.some((a) => a.id === rowAssigneeId);
-    const isUnassignedMatch = hoveredRow.kind === 'unassigned' && drag.job.assignees.length === 0;
-    const assigneeDiffers = groupBy === 'assignee' && !isAlreadyAssignedToRow && !isUnassignedMatch;
-    const isSelfAssignFromNull =
-      groupBy === 'assignee' &&
-      drag.job.assignees.length === 0 &&
-      currentUserId !== null &&
-      rowAssigneeId === currentUserId;
-    const isDropBlocked = !canManageStructure && assigneeDiffers && !isSelfAssignFromNull;
-
-    return {
-      targetRow: hoveredRow,
-      newRangeStartKey: dateKey,
-      newRangeEndKey: dateKey,
-      visStartIndex: dayIdx,
-      visEndIndex: dayIdx,
-      isWithinWindow: true,
-      clippedLeft: false,
-      clippedRight: false,
-      deltaDays: 0,
-      durationDays: 1,
-      datesChanged: true,
-      rowChanged: true,
-      hasChanges: !isDropBlocked,
-      isReassignBlocked: false,
-      isDropBlocked,
-      blockedMessage: isDropBlocked
-        ? 'Apenas administradores e gestores podem atribuir a outro responsável'
-        : null,
-    };
-  }
-
-  const initialRow = rows.find((r) => r.key === drag.initialRowKey) ?? null;
-  const hoverDayIndex = clampDayIndex(drag.currentClientX, trackRect, totalDays);
-
-  if (drag.mode === 'move') {
-    const deltaDays = hoverDayIndex - drag.grabDayIndex;
-    const newRangeStartKey = shiftDateKey(drag.bar.rangeStartKey, deltaDays);
-    const newRangeEndKey = shiftDateKey(drag.bar.rangeEndKey, deltaDays);
-
-    const hoveredRow = findRowAtClientY(drag.currentClientY, rows, rowElMap) ?? initialRow;
-    const wantsReassignUser =
-      groupBy === 'assignee' && hoveredRow !== null && hoveredRow.key !== drag.initialRowKey;
-    const isReassignBlocked = wantsReassignUser && !canManageStructure;
-    const effectiveTargetRow = isReassignBlocked ? initialRow : hoveredRow;
-
-    const isWithinWindow = newRangeEndKey >= windowStartKey && newRangeStartKey <= windowEndKey;
-    const visStartIndex = Math.max(0, diffDateKeys(windowStartKey, newRangeStartKey));
-    const visEndIndex = Math.min(totalDays - 1, diffDateKeys(windowStartKey, newRangeEndKey));
-    const datesChanged = deltaDays !== 0;
-    const rowChanged = effectiveTargetRow !== null && effectiveTargetRow.key !== drag.initialRowKey;
-
-    return {
-      targetRow: effectiveTargetRow,
-      newRangeStartKey,
-      newRangeEndKey,
-      visStartIndex,
-      visEndIndex,
-      isWithinWindow,
-      clippedLeft: newRangeStartKey < windowStartKey,
-      clippedRight: newRangeEndKey > windowEndKey,
-      deltaDays,
-      durationDays: diffDateKeys(newRangeStartKey, newRangeEndKey) + 1,
-      datesChanged,
-      rowChanged,
-      hasChanges: datesChanged || rowChanged,
-      isReassignBlocked,
-      isDropBlocked: false,
-      blockedMessage: isReassignBlocked ? 'Reatribuição de responsável restrita a gestores' : null,
-    };
-  }
-
-  const targetKey = days[hoverDayIndex]?.dateKey ?? drag.bar.rangeStartKey;
-
-  if (drag.mode === 'resize-start') {
-    const newRangeStartKey = targetKey <= drag.bar.rangeEndKey ? targetKey : drag.bar.rangeEndKey;
-    const newRangeEndKey = drag.bar.rangeEndKey;
-    const isWithinWindow = newRangeEndKey >= windowStartKey && newRangeStartKey <= windowEndKey;
-    const visStartIndex = Math.max(0, diffDateKeys(windowStartKey, newRangeStartKey));
-    const visEndIndex = Math.min(totalDays - 1, diffDateKeys(windowStartKey, newRangeEndKey));
-    const deltaDays = diffDateKeys(drag.bar.rangeStartKey, newRangeStartKey);
-
-    return {
-      targetRow: initialRow,
-      newRangeStartKey,
-      newRangeEndKey,
-      visStartIndex,
-      visEndIndex,
-      isWithinWindow,
-      clippedLeft: newRangeStartKey < windowStartKey,
-      clippedRight: newRangeEndKey > windowEndKey,
-      deltaDays,
-      durationDays: diffDateKeys(newRangeStartKey, newRangeEndKey) + 1,
-      datesChanged: newRangeStartKey !== drag.bar.rangeStartKey,
-      rowChanged: false,
-      hasChanges: newRangeStartKey !== drag.bar.rangeStartKey,
-      isReassignBlocked: false,
-      isDropBlocked: false,
-      blockedMessage: null,
-    };
-  }
-
-  // drag.mode === 'resize-end'
-  const newRangeStartKey = drag.bar.rangeStartKey;
-  const newRangeEndKey = targetKey >= drag.bar.rangeStartKey ? targetKey : drag.bar.rangeStartKey;
-  const isWithinWindow = newRangeEndKey >= windowStartKey && newRangeStartKey <= windowEndKey;
-  const visStartIndex = Math.max(0, diffDateKeys(windowStartKey, newRangeStartKey));
-  const visEndIndex = Math.min(totalDays - 1, diffDateKeys(windowStartKey, newRangeEndKey));
-  const deltaDays = diffDateKeys(drag.bar.rangeEndKey, newRangeEndKey);
-
-  return {
-    targetRow: initialRow,
-    newRangeStartKey,
-    newRangeEndKey,
-    visStartIndex,
-    visEndIndex,
-    isWithinWindow,
-    clippedLeft: newRangeStartKey < windowStartKey,
-    clippedRight: newRangeEndKey > windowEndKey,
-    deltaDays,
-    durationDays: diffDateKeys(newRangeStartKey, newRangeEndKey) + 1,
-    datesChanged: newRangeEndKey !== drag.bar.rangeEndKey,
-    rowChanged: false,
-    hasChanges: newRangeEndKey !== drag.bar.rangeEndKey,
-    isReassignBlocked: false,
-    isDropBlocked: false,
-    blockedMessage: null,
-  };
-}
-
-function getBarTooltipTitle(bar: TimelineBarItem, board: BoardDetail): string {
-  const statusLabel = resolveLabelMeta(board.labels, 'STATUS', bar.job.status).label;
-  const priorityLabel = resolveLabelMeta(board.labels, 'PRIORITY', bar.job.priority).label;
-  const dateInfo =
-    bar.dateMode === 'range'
-      ? `${formatDateKeyFull(bar.rangeStartKey)} – ${formatDateKeyFull(bar.rangeEndKey)}`
-      : bar.dateMode === 'due-only'
-        ? `Prazo: ${formatDateKeyFull(bar.rangeEndKey)}`
-        : `Início: ${formatDateKeyFull(bar.rangeStartKey)}`;
-
-  return `${bar.job.title} | ${statusLabel} | Prioridade: ${priorityLabel} | ${dateInfo}${
-    bar.isOverdue ? ' (Atrasado)' : ''
-  }`;
-}
-
-function TimelineBarTooltip({ hovered, board }: { hovered: HoveredBarState; board: BoardDetail }) {
-  const { bar, rect } = hovered;
-  const statusMeta = resolveLabelMeta(board.labels, 'STATUS', bar.job.status);
-  const priorityMeta = resolveLabelMeta(board.labels, 'PRIORITY', bar.job.priority);
-
-  const tooltipWidth = 288;
+  const tooltipWidth = 304;
   const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 800;
 
   const centeredLeft = rect.left + rect.width / 2 - tooltipWidth / 2;
   const left = Math.max(12, Math.min(centeredLeft, viewportWidth - tooltipWidth - 12));
 
-  const placeAbove = rect.top > 180 || rect.bottom + 170 > viewportHeight;
+  const placeAbove = rect.top > 200 || rect.bottom + 185 > viewportHeight;
   const top = placeAbove ? Math.max(12, rect.top - 8) : rect.bottom + 8;
 
   return createPortal(
@@ -394,17 +234,16 @@ function TimelineBarTooltip({ hovered, board }: { hovered: HoveredBarState; boar
       className="pointer-events-none fixed z-50 rounded-xl border border-[#26292E] bg-[#16181A]/98 p-3 shadow-2xl ring-1 ring-black/60 backdrop-blur-sm"
     >
       <div className="space-y-2">
-        {/* Group & Overdue */}
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex min-w-0 items-center gap-1.5 text-[10px] font-semibold tracking-wide text-[#9CA3AF] uppercase">
             <span
               className="h-2 w-2 shrink-0 rounded-full"
-              style={{ backgroundColor: bar.group.color }}
+              style={{ backgroundColor: segment.group.color }}
             />
-            <span className="truncate">{bar.group.name}</span>
+            <span className="truncate">{segment.group.name}</span>
           </span>
 
-          {bar.isOverdue && (
+          {segment.isOverdue && (
             <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#E2445C]/45 bg-[#E2445C]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#FCA5A5]">
               <AlertTriangle className="h-2.5 w-2.5" />
               Atrasado
@@ -412,10 +251,8 @@ function TimelineBarTooltip({ hovered, board }: { hovered: HoveredBarState; boar
           )}
         </div>
 
-        {/* Full Title */}
-        <p className="text-xs leading-snug font-semibold text-[#F3F4F6]">{bar.job.title}</p>
+        <p className="text-xs leading-snug font-bold text-[#F3F4F6]">{segment.job.title}</p>
 
-        {/* Status & Priority */}
         <div className="flex flex-wrap items-center gap-1.5">
           <span
             style={{
@@ -443,30 +280,40 @@ function TimelineBarTooltip({ hovered, board }: { hovered: HoveredBarState; boar
             <Flag className="h-2.5 w-2.5" />
             {priorityMeta.label}
           </span>
+
+          <span className="inline-flex items-center gap-1 rounded-full border border-[#26292E] bg-[#0E1012] px-2 py-0.5 text-[10px] font-semibold text-[#FACC15] tabular-nums">
+            <Clock className="h-2.5 w-2.5" />
+            {formatFloatBlockHours(segment.dayHours)} neste dia
+            {segment.allocatedDaysCount > 1 &&
+              ` · ${formatFloatHoursCompact(segment.totalJobHours)} total`}
+            {segment.usesDefaultHours && ' (padrão)'}
+          </span>
         </div>
 
-        {/* Dates & Assignee */}
         <div className="space-y-1 border-t border-[#26292E] pt-2 text-[11px] text-[#9CA3AF]">
           <div className="flex items-center justify-between gap-2 tabular-nums">
             <span className="inline-flex items-center gap-1.5">
               <Calendar className="h-3 w-3 text-[#6B7280]" />
-              {bar.dateMode === 'range' ? (
+              {segment.dateMode === 'range' ? (
                 <span>
-                  {formatDateKeyFull(bar.rangeStartKey)} → {formatDateKeyFull(bar.rangeEndKey)}
+                  {formatDateKeyFull(segment.rangeStartKey)} →{' '}
+                  {formatDateKeyFull(segment.rangeEndKey)}
                 </span>
-              ) : bar.dateMode === 'due-only' ? (
-                <span>Prazo: {formatDateKeyFull(bar.rangeEndKey)} (1 dia)</span>
+              ) : segment.dateMode === 'due-only' ? (
+                <span>Prazo: {formatDateKeyFull(segment.rangeEndKey)}</span>
               ) : (
-                <span>Início: {formatDateKeyFull(bar.rangeStartKey)} (1 dia)</span>
+                <span>Início: {formatDateKeyFull(segment.rangeStartKey)}</span>
               )}
             </span>
           </div>
 
           <div className="flex items-center justify-between gap-2">
-            {bar.job.assignees.length > 0 ? (
+            {segment.job.assignees.length > 0 ? (
               <span className="inline-flex min-w-0 items-center gap-1.5 text-[#D1D5DB]">
-                <AssigneeAvatarGroup assignees={bar.job.assignees} size="xs" />
-                <span className="truncate">{bar.job.assignees.map((a) => a.name).join(', ')}</span>
+                <AssigneeAvatarGroup assignees={segment.job.assignees} size="xs" />
+                <span className="truncate">
+                  {segment.job.assignees.map((a) => a.name).join(', ')}
+                </span>
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 text-[#6B7280] italic">
@@ -475,7 +322,7 @@ function TimelineBarTooltip({ hovered, board }: { hovered: HoveredBarState; boar
               </span>
             )}
 
-            <span className="shrink-0 text-[10px] text-[#6B7280]">Clique ou arraste</span>
+            <span className="shrink-0 text-[10px] text-[#6B7280]">Clique p/ editar</span>
           </div>
         </div>
       </div>
@@ -484,113 +331,631 @@ function TimelineBarTooltip({ hovered, board }: { hovered: HoveredBarState; boar
   );
 }
 
-function TimelineDragFloatingHud({
-  drag,
-  preview,
+function FloatResizeHud({
+  session,
+  previewStartKey,
+  previewEndKey,
 }: {
-  drag: TimelineDragSession;
-  preview: TimelineDragPreview | null;
+  session: ResizeSession;
+  previewStartKey: string;
+  previewEndKey: string;
 }) {
-  if (!drag.activated || typeof document === 'undefined') return null;
+  if (!session.activated || typeof document === 'undefined') return null;
 
   const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280;
-  const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const left = Math.max(12, Math.min(session.currentClientX + 14, viewportWidth - 280));
+  const top = Math.max(12, session.currentClientY - 48);
+  const allocatedCount = getJobAllocatedDayKeys(previewStartKey, previewEndKey).length;
+  const dateLabel =
+    previewStartKey === previewEndKey
+      ? formatDateKeyShort(previewStartKey)
+      : `${formatDateKeyShort(previewStartKey)} → ${formatDateKeyShort(previewEndKey)}`;
 
-  if (drag.mode === 'schedule-unscheduled') {
-    const left = Math.min(drag.currentClientX + 14, viewportWidth - 250);
-    const top = Math.min(drag.currentClientY + 14, viewportHeight - 100);
+  return createPortal(
+    <div
+      style={{ left: `${String(left)}px`, top: `${String(top)}px` }}
+      className="pointer-events-none fixed z-50 flex items-center gap-2 rounded-xl border border-[#FACC15]/75 bg-[#121417]/95 px-3 py-2 text-xs shadow-2xl ring-1 ring-black/60 backdrop-blur-sm tabular-nums"
+    >
+      <Calendar className="h-3.5 w-3.5 shrink-0 text-[#FACC15]" />
+      <span className="font-semibold text-[#F3F4F6]">{dateLabel}</span>
+      <span className="rounded border border-[#26292E] bg-[#1D2024] px-1.5 py-0.5 text-[10px] font-semibold text-[#FACC15]">
+        {allocatedCount} {allocatedCount === 1 ? 'dia útil' : 'dias úteis'}
+      </span>
+    </div>,
+    document.body,
+  );
+}
 
-    return createPortal(
+function FloatDragOverlayCard({
+  activeDrag,
+  dropPreview,
+  board,
+}: {
+  activeDrag: FloatDraggableData;
+  dropPreview: DropPreviewInfo | null;
+  board: BoardDetail;
+}) {
+  const statusMeta = resolveLabelMeta(board.labels, 'STATUS', activeDrag.job.status);
+  const theme = getFloatBlockTheme(statusMeta.color, statusMeta.isDone);
+
+  if (activeDrag.kind === 'unscheduled-job') {
+    return (
       <div
-        style={{
-          left: `${String(Math.max(12, left))}px`,
-          top: `${String(Math.max(12, top))}px`,
-          borderLeftColor: drag.group.color,
-        }}
-        className={`pointer-events-none fixed z-50 w-[236px] rounded-xl border border-l-[3px] bg-[#16181A]/95 p-2.5 shadow-2xl ring-1 ring-black/60 backdrop-blur-sm ${
-          preview?.isDropBlocked
-            ? 'border-[#EF4444]/80'
-            : preview?.targetRow
+        style={{ borderLeftColor: activeDrag.group.color }}
+        className={`w-[244px] rotate-[1deg] rounded-xl border border-l-[3px] bg-[#16181A]/95 p-3 shadow-2xl ring-1 ring-black/60 backdrop-blur-sm ${
+          dropPreview?.isBlocked
+            ? 'border-[#EF4444]'
+            : dropPreview?.targetRowKey
               ? 'border-[#FACC15]'
               : 'border-[#3A3F47]'
         }`}
       >
         <p className="truncate text-[10px] font-semibold tracking-wide text-[#9CA3AF] uppercase">
-          {drag.group.name}
+          {activeDrag.group.name}
         </p>
-        <p className="mt-0.5 truncate text-xs font-semibold text-[#F3F4F6]">{drag.job.title}</p>
-        <div className="mt-1.5 flex items-center gap-1.5 text-[11px] tabular-nums">
-          {preview?.isDropBlocked ? (
+        <p className="mt-0.5 truncate text-xs font-bold text-[#F3F4F6]">{activeDrag.job.title}</p>
+        <div className="mt-2 flex items-center gap-1.5 text-[11px] tabular-nums">
+          {dropPreview?.isBlocked && dropPreview.blockedMessage ? (
             <span className="inline-flex items-center gap-1 font-medium text-[#FCA5A5]">
               <Lock className="h-3 w-3 shrink-0" />
-              <span className="truncate">Reatribuição restrita a gestores</span>
+              <span className="truncate">{dropPreview.blockedMessage}</span>
             </span>
-          ) : preview?.targetRow ? (
+          ) : dropPreview?.targetRowLabel ? (
             <span className="inline-flex items-center gap-1 font-semibold text-[#FACC15]">
               <Calendar className="h-3 w-3 shrink-0" />
-              <span>
-                Agendar {formatDateKeyShort(preview.newRangeStartKey)} · {preview.targetRow.label}
+              <span className="truncate">
+                Agendar {formatDateKeyShort(dropPreview.newStartKey)} · {dropPreview.targetRowLabel}
               </span>
             </span>
           ) : (
-            <span className="text-[#9CA3AF]">Solte sobre um dia na grade</span>
+            <span className="text-[#9CA3AF]">Solte sobre um dia da equipe</span>
           )}
         </div>
-      </div>,
-      document.body,
+      </div>
     );
   }
 
-  if (!preview) return null;
+  const hoursLabel = formatFloatHoursCompact(activeDrag.job.estimatedHours ?? DAILY_CAPACITY_HOURS);
+  const targetDateText = dropPreview
+    ? dropPreview.newStartKey === dropPreview.newEndKey
+      ? formatDateKeyShort(dropPreview.newStartKey)
+      : `${formatDateKeyShort(dropPreview.newStartKey)} → ${formatDateKeyShort(dropPreview.newEndKey)}`
+    : null;
 
-  const isSingleDay = preview.newRangeStartKey === preview.newRangeEndKey;
-  const dateText = isSingleDay
-    ? formatDateKeyShort(preview.newRangeStartKey)
-    : `${formatDateKeyShort(preview.newRangeStartKey)} → ${formatDateKeyShort(preview.newRangeEndKey)}`;
-
-  const deltaLabel =
-    preview.deltaDays !== 0
-      ? `${preview.deltaDays > 0 ? '+' : ''}${String(preview.deltaDays)}d`
-      : null;
-
-  const left = Math.min(drag.currentClientX + 14, viewportWidth - 290);
-  const top = Math.max(12, drag.currentClientY - 46);
-
-  return createPortal(
+  return (
     <div
       style={{
-        left: `${String(Math.max(12, left))}px`,
-        top: `${String(top)}px`,
+        backgroundColor: theme.isDone ? '#1D2024' : theme.backgroundColor,
+        borderColor: dropPreview?.isBlocked ? '#EF4444' : '#FACC15',
       }}
-      className="pointer-events-none fixed z-50 flex flex-col gap-1 rounded-xl border border-[#FACC15]/70 bg-[#121417]/95 px-3 py-2 text-xs shadow-2xl ring-1 ring-black/60 backdrop-blur-sm"
+      className="w-[228px] rotate-[1deg] rounded-lg border-2 px-3 py-2.5 shadow-[0_20px_48px_rgba(0,0,0,0.72)] ring-1 ring-black/60"
     >
-      <div className="flex items-center gap-2 tabular-nums">
-        <Calendar className="h-3.5 w-3.5 shrink-0 text-[#FACC15]" />
-        <span className="font-semibold text-[#F3F4F6]">{dateText}</span>
-        <span className="rounded border border-[#26292E] bg-[#1D2024] px-1.5 py-0.5 text-[10px] font-semibold text-[#D1D5DB]">
-          {preview.durationDays} {preview.durationDays === 1 ? 'dia' : 'dias'}
-        </span>
-        {deltaLabel && (
-          <span className="rounded bg-[#FACC15]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#FACC15]">
-            {deltaLabel}
+      <p
+        style={{ color: theme.isDone ? '#F3F4F6' : theme.titleColor }}
+        className="truncate text-xs font-bold"
+      >
+        {activeDrag.job.title}
+      </p>
+      <p
+        style={{ color: theme.isDone ? '#9CA3AF' : theme.subtitleColor }}
+        className="mt-0.5 truncate text-[11px] font-semibold tabular-nums"
+      >
+        {statusMeta.label} · {hoursLabel} total
+      </p>
+
+      <div className="mt-2 rounded-md border border-white/15 bg-[#0E1012]/88 px-2 py-1 text-[10px] font-semibold tabular-nums">
+        {dropPreview?.isBlocked && dropPreview.blockedMessage ? (
+          <span className="flex items-center gap-1 text-[#FCA5A5]">
+            <Lock className="h-3 w-3 shrink-0" />
+            <span className="truncate">{dropPreview.blockedMessage}</span>
           </span>
+        ) : dropPreview && targetDateText ? (
+          <div className="flex items-center justify-between gap-2 text-[#FACC15]">
+            <span className="inline-flex items-center gap-1 truncate">
+              <Calendar className="h-3 w-3 shrink-0" />
+              {targetDateText}
+            </span>
+            {dropPreview.rowChanged && dropPreview.targetRowLabel && (
+              <span className="truncate text-[#93C5FD]">→ {dropPreview.targetRowLabel}</span>
+            )}
+          </div>
+        ) : (
+          <span className="text-[#9CA3AF]">Solte sobre uma célula para mover</span>
         )}
       </div>
+    </div>
+  );
+}
 
-      {preview.rowChanged && preview.targetRow && (
-        <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#60A5FA]">
-          <span>→ {preview.targetRow.label}</span>
+interface FloatBlockItemProps {
+  segment: FloatBlockSegment;
+  rowKey: string;
+  board: BoardDetail;
+  isTemp: boolean;
+  isJobDraggedOnRow: boolean;
+  isJobHoveredOnRow: boolean;
+  isAnyDragActive: boolean;
+  onHoverChange: (hovered: HoveredBlockState | null) => void;
+  onStartResize: (
+    e: ReactPointerEvent<HTMLDivElement>,
+    mode: 'resize-start' | 'resize-end',
+    segment: FloatBlockSegment,
+    rowKey: string,
+  ) => void;
+  onExtendOneDay: (segment: FloatBlockSegment) => void;
+  onShortenOneDay: (segment: FloatBlockSegment) => void;
+  onOpenJobDetails: (job: JobItem) => void;
+}
+
+function FloatBlockItem({
+  segment,
+  rowKey,
+  board,
+  isTemp,
+  isJobDraggedOnRow,
+  isJobHoveredOnRow,
+  isAnyDragActive,
+  onHoverChange,
+  onStartResize,
+  onExtendOneDay,
+  onShortenOneDay,
+  onOpenJobDetails,
+}: FloatBlockItemProps) {
+  const statusMeta = resolveLabelMeta(board.labels, 'STATUS', segment.job.status);
+  const theme = getFloatBlockTheme(statusMeta.color, statusMeta.isDone);
+
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
+    id: `float-block::${rowKey}::${segment.job.id}::${segment.dateKey}`,
+    disabled: isTemp,
+    data: {
+      kind: 'scheduled-job',
+      job: segment.job,
+      group: segment.group,
+      sourceRowKey: rowKey,
+      grabDateKey: segment.dateKey,
+      rangeStartKey: segment.rangeStartKey,
+      rangeEndKey: segment.rangeEndKey,
+      dateMode: segment.dateMode,
+    } satisfies FloatDraggableData,
+  });
+
+  const showQuickControls =
+    !isTemp && !isAnyDragActive && segment.isLastAllocatedDay && !segment.clippedRight;
+  const canShorten = segment.allocatedDaysCount > 1;
+  const isCompactHeight = segment.heightPx < 70;
+
+  const leftInsetPx = segment.continuesFromLeft ? 0 : 4;
+  const rightInsetPx = segment.continuesToRight ? 0 : 4;
+
+  const borderRadiusClass = `${
+    segment.continuesFromLeft ? 'rounded-l-none' : 'rounded-l-lg'
+  } ${segment.continuesToRight ? 'rounded-r-none' : 'rounded-r-lg'}`;
+
+  const blockStyle = {
+    top: `${String(segment.topPx)}px`,
+    height: `${String(segment.heightPx)}px`,
+    left: `${String(leftInsetPx)}px`,
+    right: `${String(rightInsetPx)}px`,
+    backgroundColor: theme.backgroundColor,
+    borderColor: theme.borderColor,
+    borderLeftColor: segment.continuesFromLeft
+      ? theme.isDone
+        ? 'rgba(255,255,255,0.08)'
+        : 'rgba(255,255,255,0.22)'
+      : theme.accentColor,
+    borderLeftWidth: segment.continuesFromLeft ? '1px' : '3px',
+    borderRightWidth: segment.continuesToRight ? '0px' : '1px',
+  };
+
+  function handleBlockClick(e: ReactMouseEvent<HTMLDivElement>) {
+    e.stopPropagation();
+    if (isTemp || isDragging) return;
+    onHoverChange(null);
+    onOpenJobDetails(segment.job);
+  }
+
+  function handleBlockKeyDown(e: ReactKeyboardEvent<HTMLDivElement>) {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (!isTemp) {
+        onHoverChange(null);
+        onOpenJobDetails(segment.job);
+      }
+    }
+  }
+
+  return (
+    <div
+      ref={setNodeRef}
+      {...attributes}
+      {...(isTemp ? {} : listeners)}
+      tabIndex={isTemp ? -1 : 0}
+      aria-disabled={isTemp}
+      title={`${segment.job.title} — ${statusMeta.label} · ${formatFloatBlockHours(segment.dayHours)}`}
+      onClick={handleBlockClick}
+      onKeyDown={handleBlockKeyDown}
+      onMouseEnter={(e) => {
+        if (isAnyDragActive) return;
+        const rect = e.currentTarget.getBoundingClientRect();
+        onHoverChange({
+          segment,
+          rowKey,
+          rect: {
+            top: rect.top,
+            bottom: rect.bottom,
+            left: rect.left,
+            right: rect.right,
+            width: rect.width,
+          },
+        });
+      }}
+      onMouseLeave={() => {
+        onHoverChange(null);
+      }}
+      style={blockStyle}
+      className={`group/block absolute z-10 flex flex-col justify-center overflow-hidden border px-2.5 py-1.5 text-left transition-[opacity,filter,box-shadow] select-none focus:z-20 focus:ring-2 focus:ring-[#FACC15] focus:outline-hidden ${borderRadiusClass} ${
+        isTemp ? 'cursor-default opacity-60' : 'touch-none cursor-grab active:cursor-grabbing'
+      } ${theme.isDone ? 'opacity-70 hover:opacity-95' : 'shadow-sm'} ${
+        isJobDraggedOnRow || isDragging ? 'border-dashed opacity-25' : ''
+      } ${
+        isJobHoveredOnRow && !isJobDraggedOnRow
+          ? 'z-20 brightness-110 ring-1 ring-[#FACC15]/75'
+          : ''
+      }`}
+    >
+      {/* Left Resize Handle (first allocated day when visible) */}
+      {segment.isFirstAllocatedDay && !segment.clippedLeft && !isTemp && !isAnyDragActive && (
+        <div
+          role="presentation"
+          title="Arraste para ajustar data de início"
+          onPointerDown={(e) => {
+            onStartResize(e, 'resize-start', segment, rowKey);
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+          }}
+          className="group/rhandle absolute inset-y-0 left-0 z-20 flex w-2 cursor-ew-resize items-center justify-center"
+        >
+          <span className="h-6 w-[2px] rounded-full bg-white/0 transition-colors group-hover/block:bg-white/45 group-hover/rhandle:bg-[#FACC15]" />
         </div>
       )}
 
-      {preview.isReassignBlocked && preview.blockedMessage && (
-        <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#FCD34D]">
-          <Lock className="h-3 w-3 shrink-0" />
-          <span>{preview.blockedMessage}</span>
+      {/* Clipped left indicator */}
+      {segment.clippedLeft && segment.dayIndex === 0 && (
+        <span
+          aria-hidden="true"
+          style={{ color: theme.subtitleColor }}
+          className="mb-0.5 inline-flex items-center gap-0.5 text-[9px] font-semibold uppercase"
+        >
+          <ChevronLeft className="h-2.5 w-2.5" />
+          Cont.
+        </span>
+      )}
+
+      {/* Main Content: Bold Title + Status · XHS */}
+      <div className="min-w-0 space-y-0.5">
+        <div className="flex items-start justify-between gap-1.5">
+          <p
+            style={{ color: theme.titleColor }}
+            className={`min-w-0 flex-1 leading-tight font-bold ${
+              isCompactHeight ? 'truncate text-[12px]' : 'line-clamp-2 text-[12px]'
+            }`}
+          >
+            {segment.job.title}
+          </p>
+
+          {segment.isOverdue && (
+            <span
+              title="Prazo vencido"
+              className="mt-0.5 inline-flex h-2 w-2 shrink-0 rounded-full bg-[#EF4444] ring-2 ring-white/80"
+            />
+          )}
+        </div>
+
+        <p
+          style={{ color: theme.subtitleColor }}
+          className="flex items-center gap-1 truncate text-[11px] font-semibold tabular-nums"
+        >
+          <span className="truncate">{statusMeta.label}</span>
+          <span aria-hidden="true">·</span>
+          <span className="shrink-0 font-bold">{formatFloatBlockHours(segment.dayHours)}</span>
+          {segment.job.assignees.length > 1 && (
+            <span
+              title={`Compartilhado com ${String(segment.job.assignees.length)} pessoas`}
+              className="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded bg-black/20 px-1 py-0.5 text-[9px] font-bold"
+            >
+              <Users className="h-2.5 w-2.5" />
+              {segment.job.assignees.length}
+            </span>
+          )}
+        </p>
+      </div>
+
+      {/* Hover Quick Duration Controls (-1d / +1d) on last allocated day */}
+      {showQuickControls && (
+        <div
+          onPointerDown={(e) => {
+            e.stopPropagation();
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+          }}
+          className="pointer-events-none absolute top-1 right-2 z-20 flex items-center gap-0.5 rounded-md border border-white/20 bg-[#0E1012]/90 p-0.5 opacity-0 shadow-lg transition-opacity group-hover/block:pointer-events-auto group-hover/block:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100"
+        >
+          <button
+            type="button"
+            disabled={!canShorten}
+            onClick={(e) => {
+              e.stopPropagation();
+              onShortenOneDay(segment);
+            }}
+            title={canShorten ? 'Encurtar duração (-1 dia)' : 'Duração mínima de 1 dia'}
+            aria-label="Remover 1 dia de duração"
+            className="inline-flex h-5 items-center gap-0.5 rounded px-1 text-[10px] font-bold text-[#E5E7EB] transition-colors hover:bg-[#1D2024] hover:text-[#FACC15] disabled:cursor-not-allowed disabled:opacity-35"
+          >
+            <Minus className="h-2.5 w-2.5" />
+            <span>1d</span>
+          </button>
+          <span className="h-3 w-px bg-[#26292E]" />
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onExtendOneDay(segment);
+            }}
+            title="Estender duração (+1 dia)"
+            aria-label="Adicionar 1 dia de duração"
+            className="inline-flex h-5 items-center gap-0.5 rounded px-1 text-[10px] font-bold text-[#E5E7EB] transition-colors hover:bg-[#1D2024] hover:text-[#FACC15]"
+          >
+            <Plus className="h-2.5 w-2.5" />
+            <span>1d</span>
+          </button>
         </div>
       )}
-    </div>,
-    document.body,
+
+      {/* Right Resize Handle (last allocated day when visible) */}
+      {segment.isLastAllocatedDay && !segment.clippedRight && !isTemp && !isAnyDragActive && (
+        <div
+          role="presentation"
+          title="Arraste para ajustar prazo final"
+          onPointerDown={(e) => {
+            onStartResize(e, 'resize-end', segment, rowKey);
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+          }}
+          className="group/rhandle absolute inset-y-0 right-0 z-20 flex w-2 cursor-ew-resize items-center justify-center"
+        >
+          <span className="h-6 w-[2px] rounded-full bg-white/0 transition-colors group-hover/block:bg-white/45 group-hover/rhandle:bg-[#FACC15]" />
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface FloatDayCellProps {
+  row: FloatRow;
+  day: TimelineDay;
+  cell: FloatDayCellData;
+  board: BoardDetail;
+  isPreviewTarget: boolean;
+  isPreviewBlocked: boolean;
+  draggedJobIdOnRow: string | null;
+  hoveredJobIdOnRow: string | null;
+  isAnyDragActive: boolean;
+  onHoverChange: (hovered: HoveredBlockState | null) => void;
+  onStartResize: (
+    e: ReactPointerEvent<HTMLDivElement>,
+    mode: 'resize-start' | 'resize-end',
+    segment: FloatBlockSegment,
+    rowKey: string,
+  ) => void;
+  onExtendOneDay: (segment: FloatBlockSegment) => void;
+  onShortenOneDay: (segment: FloatBlockSegment) => void;
+  onOpenJobDetails: (job: JobItem) => void;
+}
+
+function FloatDayCell({
+  row,
+  day,
+  cell,
+  board,
+  isPreviewTarget,
+  isPreviewBlocked,
+  draggedJobIdOnRow,
+  hoveredJobIdOnRow,
+  isAnyDragActive,
+  onHoverChange,
+  onStartResize,
+  onExtendOneDay,
+  onShortenOneDay,
+  onOpenJobDetails,
+}: FloatDayCellProps) {
+  const { setNodeRef } = useDroppable({
+    id: `float-cell::${row.key}::${day.dateKey}`,
+    data: {
+      kind: 'float-cell',
+      rowKey: row.key,
+      rowKind: row.kind,
+      rowLabel: row.label,
+      user: row.user,
+      dateKey: day.dateKey,
+    } satisfies FloatDroppableCellData,
+  });
+
+  const cellBgClass = isPreviewTarget
+    ? isPreviewBlocked
+      ? 'bg-[#EF4444]/16 ring-1 ring-inset ring-[#EF4444]/65'
+      : 'bg-[#FACC15]/14 ring-1 ring-inset ring-[#FACC15]/60'
+    : day.isToday
+      ? 'bg-[#FACC15]/[0.04]'
+      : day.isWeekend
+        ? 'bg-[#0B0C0E]/65'
+        : '';
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={{ height: `${String(row.rowHeightPx)}px` }}
+      className={`relative border-r border-[#26292E]/55 transition-colors last:border-r-0 ${cellBgClass}`}
+    >
+      {/* Allocated Job Blocks */}
+      {cell.blocks.map((segment) => (
+        <FloatBlockItem
+          key={`${row.key}-${segment.job.id}-${segment.dateKey}`}
+          segment={segment}
+          rowKey={row.key}
+          board={board}
+          isTemp={segment.job.id.startsWith('temp-')}
+          isJobDraggedOnRow={draggedJobIdOnRow === segment.job.id}
+          isJobHoveredOnRow={hoveredJobIdOnRow === segment.job.id}
+          isAnyDragActive={isAnyDragActive}
+          onHoverChange={onHoverChange}
+          onStartResize={onStartResize}
+          onExtendOneDay={onExtendOneDay}
+          onShortenOneDay={onShortenOneDay}
+          onOpenJobDetails={onOpenJobDetails}
+        />
+      ))}
+
+      {/* Red Daily Overload Alert Bar (> 8h) */}
+      {cell.isOverloaded && (
+        <div
+          title={`Sobrecarga: ${formatFloatHoursCompact(cell.totalHours)} alocadas (capacidade padrão ${String(DAILY_CAPACITY_HOURS)}h/dia)`}
+          style={{ height: `${String(FLOAT_OVERLOAD_BAR_HEIGHT)}px` }}
+          className="pointer-events-none absolute right-0 bottom-0 left-0 z-20 flex items-center justify-between gap-1 border-t border-[#EF4444]/65 border-b-[3px] border-b-[#EF4444] bg-[#EF4444]/20 px-2 text-[10px] font-bold text-[#FCA5A5] tabular-nums"
+        >
+          <span className="inline-flex items-center gap-1 truncate">
+            <AlertTriangle className="h-3 w-3 shrink-0 text-[#EF4444]" />
+            <span className="truncate">Sobrecarga</span>
+          </span>
+          <span className="shrink-0 text-[#FECACA]">
+            {formatFloatHoursCompact(cell.totalHours)} / {DAILY_CAPACITY_HOURS}h
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function FloatUnscheduledCard({
+  job,
+  group,
+  board,
+  onOpenJobDetails,
+}: {
+  job: JobItem;
+  group: KanbanGroupInfo;
+  board: BoardDetail;
+  onOpenJobDetails: (job: JobItem) => void;
+}) {
+  const isTemp = job.id.startsWith('temp-');
+  const statusMeta = resolveLabelMeta(board.labels, 'STATUS', job.status);
+  const priorityMeta = resolveLabelMeta(board.labels, 'PRIORITY', job.priority);
+  const hoursFormatted = formatEstimatedHours(job.estimatedHours);
+
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
+    id: `float-unscheduled::${job.id}`,
+    disabled: isTemp,
+    data: {
+      kind: 'unscheduled-job',
+      job,
+      group,
+    } satisfies FloatDraggableData,
+  });
+
+  return (
+    <div
+      ref={setNodeRef}
+      {...attributes}
+      {...(isTemp ? {} : listeners)}
+      tabIndex={isTemp ? -1 : 0}
+      aria-disabled={isTemp}
+      onClick={() => {
+        if (!isTemp && !isDragging) {
+          onOpenJobDetails(job);
+        }
+      }}
+      onKeyDown={(e) => {
+        if ((e.key === 'Enter' || e.key === ' ') && !isTemp) {
+          e.preventDefault();
+          onOpenJobDetails(job);
+        }
+      }}
+      style={{ borderLeftColor: group.color }}
+      className={`group/unsched flex flex-col justify-between gap-2 rounded-xl border border-[#26292E] border-l-[3px] bg-[#16181A] p-3 text-left transition-colors select-none ${
+        isTemp
+          ? 'cursor-default opacity-60'
+          : 'touch-none cursor-grab hover:border-[#FACC15]/50 hover:bg-[#1D2024] active:cursor-grabbing'
+      } ${isDragging ? 'border-dashed opacity-30' : ''}`}
+    >
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex min-w-0 items-center gap-1.5 text-[10px] font-medium text-[#9CA3AF]">
+            <GripVertical className="h-3 w-3 shrink-0 text-[#6B7280] transition-colors group-hover/unsched:text-[#FACC15]" />
+            <span
+              className="h-1.5 w-1.5 shrink-0 rounded-full"
+              style={{ backgroundColor: group.color }}
+            />
+            <span className="truncate">{group.name}</span>
+          </span>
+
+          <span className="inline-flex shrink-0 items-center gap-1 rounded border border-[#26292E] bg-[#0E1012] px-1.5 py-0.5 text-[10px] font-medium text-[#9CA3AF] transition-colors group-hover/unsched:border-[#FACC15]/50 group-hover/unsched:text-[#FACC15]">
+            <CalendarPlus className="h-3 w-3" />
+            Agendar
+          </span>
+        </div>
+
+        <p className="line-clamp-2 text-xs font-semibold text-[#F3F4F6] group-hover/unsched:text-white">
+          {job.title}
+        </p>
+      </div>
+
+      <div className="flex items-center justify-between gap-2 border-t border-[#26292E]/70 pt-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span
+            style={{
+              backgroundColor: `${statusMeta.color}1E`,
+              borderColor: `${statusMeta.color}55`,
+              color: statusMeta.color,
+            }}
+            className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold"
+          >
+            {statusMeta.label}
+          </span>
+
+          <span
+            style={{
+              backgroundColor: `${priorityMeta.color}18`,
+              borderColor: `${priorityMeta.color}4D`,
+              color: priorityMeta.color,
+            }}
+            className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold"
+          >
+            {priorityMeta.label}
+          </span>
+
+          <span
+            title={
+              hoursFormatted
+                ? `Horas estimadas: ${hoursFormatted}`
+                : 'Horas não informadas (usará 8h padrão ao agendar)'
+            }
+            className="inline-flex items-center gap-1 rounded-full border border-[#26292E] bg-[#0E1012] px-1.5 py-0.5 text-[10px] font-semibold text-[#D1D5DB] tabular-nums"
+          >
+            <Clock className="h-2.5 w-2.5 text-[#FACC15]" />
+            {hoursFormatted || '8h padrão'}
+          </span>
+        </div>
+
+        <AssigneeAvatarGroup
+          assignees={job.assignees}
+          size="xs"
+          showEmpty
+          ringClassName="ring-2 ring-[#16181A]"
+        />
+      </div>
+    </div>
   );
 }
 
@@ -605,43 +970,77 @@ export function BoardTimelineView({
   onUpdateJob,
   onToast,
 }: BoardTimelineViewProps) {
-  const [zoom, setZoom] = useState<TimelineZoom>('2weeks');
-  const [groupBy, setGroupBy] = useState<TimelineGroupBy>('assignee');
+  const [scale, setScale] = useState<TimelineScale>('week');
+  const [hideWeekends, setHideWeekends] = useState(false);
+  const [selectedPersonKeys, setSelectedPersonKeys] = useState<string[]>([]);
+  const [sortOrder, setSortOrder] = useState<TimelineSortOrder>('asc');
   const [anchorDateKey, setAnchorDateKey] = useState<string>(() => getTodayDateKey());
   const [isUnscheduledOpen, setIsUnscheduledOpen] = useState(true);
-  const [hoveredBar, setHoveredBar] = useState<HoveredBarState | null>(null);
-  const [dragSession, setDragSession] = useState<TimelineDragSession | null>(null);
-  const [, setScrollLayoutTick] = useState(0);
+
+  const [isPeopleMenuOpen, setIsPeopleMenuOpen] = useState(false);
+  const [peopleSearch, setPeopleSearch] = useState('');
+  const peopleFilterBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  const [hoveredBlock, setHoveredBlock] = useState<HoveredBlockState | null>(null);
+  const [activeDrag, setActiveDrag] = useState<FloatDraggableData | null>(null);
+  const [overCell, setOverCell] = useState<FloatDroppableCellData | null>(null);
+  const [resizeSession, setResizeSession] = useState<ResizeSession | null>(null);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const headerTrackRef = useRef<HTMLDivElement | null>(null);
-  const todayCellRef = useRef<HTMLDivElement | null>(null);
   const leftStickyRef = useRef<HTMLDivElement | null>(null);
-  const rowElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const todayCellRef = useRef<HTMLDivElement | null>(null);
+  const resizeSessionRef = useRef<ResizeSession | null>(null);
   const pendingCenterTodayRef = useRef(true);
-  const dragSessionRef = useRef<TimelineDragSession | null>(null);
-  const suppressNextClickRef = useRef(false);
 
-  const timeline = useMemo(
+  const floatData = useMemo(
     () =>
-      buildBoardTimelineData(board, users, filters, {
+      buildBoardFloatData(board, users, filters, {
         anchorDateKey,
-        zoom,
-        groupBy,
+        scale,
+        hideWeekends,
+        selectedPersonKeys,
+        sortOrder,
         includeAllUsers: canManageStructure,
         currentUserId,
       }),
-    [board, users, filters, anchorDateKey, zoom, groupBy, canManageStructure, currentUserId],
+    [
+      board,
+      users,
+      filters,
+      anchorDateKey,
+      scale,
+      hideWeekends,
+      selectedPersonKeys,
+      sortOrder,
+      canManageStructure,
+      currentUserId,
+    ],
   );
 
   const statusLabels = useMemo(() => getBoardLabelsByKind(board.labels, 'STATUS'), [board.labels]);
 
-  const setRowRef = useCallback((rowKey: string, el: HTMLDivElement | null) => {
-    if (el) {
-      rowElementsRef.current.set(rowKey, el);
-    } else {
-      rowElementsRef.current.delete(rowKey);
+  const sensors = useSensors(
+    useSensor(PointerSensor, {
+      activationConstraint: {
+        distance: 6,
+      },
+    }),
+  );
+
+  const floatCollisionDetection: CollisionDetection = useCallback((args) => {
+    const pointer = args.pointerCoordinates;
+    if (pointer) {
+      const stickyRect = leftStickyRef.current?.getBoundingClientRect();
+      if (stickyRect && pointer.x <= stickyRect.right) {
+        return [];
+      }
+      const containerRect = scrollContainerRef.current?.getBoundingClientRect();
+      if (containerRect && (pointer.x < containerRect.left || pointer.x > containerRect.right)) {
+        return [];
+      }
     }
+    return pointerWithin(args);
   }, []);
 
   const centerOnTodayColumn = useCallback(() => {
@@ -649,7 +1048,7 @@ export function BoardTimelineView({
     const todayEl = todayCellRef.current;
     if (!container || !todayEl) return;
 
-    const stickyWidth = leftStickyRef.current?.offsetWidth ?? 248;
+    const stickyWidth = leftStickyRef.current?.offsetWidth ?? 176;
     const availableWidth = container.clientWidth - stickyWidth;
     if (availableWidth <= 0) return;
 
@@ -667,7 +1066,7 @@ export function BoardTimelineView({
 
   useEffect(() => {
     if (!pendingCenterTodayRef.current) return;
-    if (timeline.todayIndex === null) {
+    if (floatData.todayIndex === null) {
       pendingCenterTodayRef.current = false;
       return;
     }
@@ -678,12 +1077,11 @@ export function BoardTimelineView({
     return () => {
       window.cancelAnimationFrame(rafId);
     };
-  }, [anchorDateKey, timeline.todayIndex, zoom, centerOnTodayColumn]);
+  }, [anchorDateKey, floatData.todayIndex, scale, hideWeekends, centerOnTodayColumn]);
 
-  // Clear floating tooltip on scroll or window blur
   useEffect(() => {
     function clearTooltip() {
-      setHoveredBar(null);
+      setHoveredBlock(null);
     }
     window.addEventListener('scroll', clearTooltip, true);
     window.addEventListener('blur', clearTooltip);
@@ -693,274 +1091,101 @@ export function BoardTimelineView({
     };
   }, []);
 
-  const computeCurrentPreview = useCallback(
-    (session: TimelineDragSession): TimelineDragPreview | null => {
-      const trackRect = headerTrackRef.current?.getBoundingClientRect() ?? null;
-      const containerRect = scrollContainerRef.current?.getBoundingClientRect() ?? null;
-      const stickyRight =
-        leftStickyRef.current?.getBoundingClientRect().right ?? trackRect?.left ?? 0;
+  // --- Edge Resize Handlers ---
 
-      return computeTimelineDragPreview({
-        drag: session,
-        rows: timeline.rows,
-        days: timeline.days,
-        windowStartKey: timeline.windowStartKey,
-        windowEndKey: timeline.windowEndKey,
-        groupBy,
-        canManageStructure,
-        currentUserId,
-        trackRect,
-        containerRect,
-        stickyRight,
-        rowElMap: rowElementsRef.current,
-      });
+  const computeResizePreviewDates = useCallback(
+    (session: ResizeSession): { startKey: string; endKey: string } => {
+      const trackRect = headerTrackRef.current?.getBoundingClientRect();
+      const totalDays = floatData.days.length;
+      if (!trackRect || trackRect.width <= 0 || totalDays === 0) {
+        return { startKey: session.rangeStartKey, endKey: session.rangeEndKey };
+      }
+      const hoverIdx = clampVisibleDayIndex(session.currentClientX, trackRect, totalDays);
+      const targetKey = floatData.days[hoverIdx]?.dateKey ?? session.rangeStartKey;
+
+      if (session.mode === 'resize-start') {
+        const newStartKey = targetKey <= session.rangeEndKey ? targetKey : session.rangeEndKey;
+        return { startKey: newStartKey, endKey: session.rangeEndKey };
+      }
+      const newEndKey = targetKey >= session.rangeStartKey ? targetKey : session.rangeStartKey;
+      return { startKey: session.rangeStartKey, endKey: newEndKey };
     },
-    [
-      timeline.rows,
-      timeline.days,
-      timeline.windowStartKey,
-      timeline.windowEndKey,
-      groupBy,
-      canManageStructure,
-      currentUserId,
-    ],
+    [floatData.days],
   );
 
-  const commitDragResult = useCallback(
-    (session: TimelineDragSession, preview: TimelineDragPreview | null) => {
-      if (!session.activated || !preview) return;
-
-      if (session.mode === 'schedule-unscheduled') {
-        if (preview.isDropBlocked) {
-          onToast?.(
-            'error',
-            'Apenas administradores e gestores podem atribuir jobs a outro responsável.',
-          );
-          return;
-        }
-        if (!preview.targetRow || !preview.hasChanges) return;
-
-        const isoDate = toDueDateIso(preview.newRangeStartKey);
-        const patch: JobUpdatePatch = {
-          startDate: isoDate,
-          dueDate: isoDate,
-        };
-
-        if (groupBy === 'assignee') {
-          if (
-            preview.targetRow.kind === 'user' &&
-            preview.targetRow.user &&
-            !session.job.assignees.some((a) => a.id === preview.targetRow?.user?.id)
-          ) {
-            const targetUser = preview.targetRow.user;
-            patch.assigneeIds = [targetUser.id];
-            patch.assignees = [targetUser];
-          } else if (preview.targetRow.kind === 'unassigned' && session.job.assignees.length > 0) {
-            patch.assigneeIds = [];
-            patch.assignees = [];
-          }
-        } else if (preview.targetRow.groupId && preview.targetRow.groupId !== session.group.id) {
-          patch.groupId = preview.targetRow.groupId;
-        }
-
-        onUpdateJob(session.job.id, patch);
+  const commitResizeSession = useCallback(
+    (session: ResizeSession) => {
+      const { startKey, endKey } = computeResizePreviewDates(session);
+      if (startKey === session.rangeStartKey && endKey === session.rangeEndKey) {
         return;
       }
 
-      if (session.mode === 'move' && preview.isReassignBlocked && !preview.datesChanged) {
-        onToast?.(
-          'error',
-          'Apenas administradores e gestores podem reatribuir o responsável do job.',
-        );
-        return;
-      }
-
-      if (!preview.hasChanges) return;
-
-      const patch: JobUpdatePatch = {};
-
-      if (session.mode === 'move') {
-        if (preview.datesChanged) {
-          if (session.bar.dateMode === 'range') {
-            patch.startDate = toDueDateIso(preview.newRangeStartKey);
-            patch.dueDate = toDueDateIso(preview.newRangeEndKey);
-          } else if (session.bar.dateMode === 'due-only') {
-            patch.dueDate = toDueDateIso(preview.newRangeEndKey);
-          } else {
-            patch.startDate = toDueDateIso(preview.newRangeStartKey);
-          }
-        }
-
-        if (preview.rowChanged && preview.targetRow) {
-          if (groupBy === 'assignee') {
-            if (preview.targetRow.kind === 'user' && preview.targetRow.user) {
-              const targetUser = preview.targetRow.user;
-              const sourceUserId = session.initialRowKey.startsWith('user:')
-                ? session.initialRowKey.slice(5)
-                : null;
-              const withoutSource =
-                sourceUserId && sourceUserId !== 'unassigned'
-                  ? session.bar.job.assignees.filter((a) => a.id !== sourceUserId)
-                  : session.bar.job.assignees;
-              const nextAssignees = withoutSource.some((a) => a.id === targetUser.id)
-                ? withoutSource
-                : [...withoutSource, targetUser];
-              patch.assigneeIds = nextAssignees.map((u) => u.id);
-              patch.assignees = nextAssignees;
-            } else if (preview.targetRow.kind === 'unassigned') {
-              patch.assigneeIds = [];
-              patch.assignees = [];
-            }
-          } else if (preview.targetRow.groupId) {
-            patch.groupId = preview.targetRow.groupId;
-          }
-        }
-      } else if (session.mode === 'resize-start') {
-        patch.startDate = toDueDateIso(preview.newRangeStartKey);
-        if (session.bar.dateMode === 'start-only') {
-          patch.dueDate = toDueDateIso(preview.newRangeEndKey);
-        }
-      } else {
-        patch.dueDate = toDueDateIso(preview.newRangeEndKey);
-        if (session.bar.dateMode === 'due-only') {
-          patch.startDate = toDueDateIso(preview.newRangeStartKey);
-        }
-      }
-
-      if (Object.keys(patch).length > 0) {
-        onUpdateJob(session.jobId, patch);
-      }
+      const patch: JobUpdatePatch = {
+        startDate: toDueDateIso(startKey),
+        dueDate: toDueDateIso(endKey),
+      };
+      onUpdateJob(session.job.id, patch);
     },
-    [groupBy, onToast, onUpdateJob],
+    [computeResizePreviewDates, onUpdateJob],
   );
 
-  const isTrackingPointer = dragSession !== null;
-  const isActivatedDrag = dragSession?.activated ?? false;
-  const dragMode = dragSession?.mode ?? null;
+  const isResizing = resizeSession !== null;
+  const isActivatedResize = resizeSession?.activated ?? false;
 
-  // Manage cursor appearance while dragging
   useEffect(() => {
-    if (!isActivatedDrag || !dragMode) return;
+    if (!isActivatedResize) return;
     const prevCursor = document.body.style.cursor;
-    document.body.style.cursor =
-      dragMode === 'resize-start' || dragMode === 'resize-end' ? 'ew-resize' : 'grabbing';
+    document.body.style.cursor = 'ew-resize';
     return () => {
       document.body.style.cursor = prevCursor;
     };
-  }, [isActivatedDrag, dragMode]);
+  }, [isActivatedResize]);
 
-  // Auto-scroll container horizontally & window vertically while dragging near edges
   useEffect(() => {
-    if (!isActivatedDrag) return;
-    let rafId = 0;
+    if (!isResizing) return;
 
-    function tick() {
-      const current = dragSessionRef.current;
-      if (!current?.activated) return;
-
-      let scrolled = false;
-      const container = scrollContainerRef.current;
-      if (container) {
-        const containerRect = container.getBoundingClientRect();
-        const stickyRight =
-          leftStickyRef.current?.getBoundingClientRect().right ?? containerRect.left;
-        const edgeThreshold = 40;
-        if (
-          current.currentClientX > stickyRight &&
-          current.currentClientX < stickyRight + edgeThreshold &&
-          container.scrollLeft > 0
-        ) {
-          container.scrollLeft -= 10;
-          scrolled = true;
-        } else if (
-          current.currentClientX > containerRect.right - edgeThreshold &&
-          current.currentClientX <= containerRect.right + 40 &&
-          container.scrollLeft + container.clientWidth < container.scrollWidth
-        ) {
-          container.scrollLeft += 10;
-          scrolled = true;
-        }
-      }
-
-      if (current.currentClientY < 72 && window.scrollY > 0) {
-        window.scrollBy(0, -12);
-        scrolled = true;
-      } else if (current.currentClientY > window.innerHeight - 64) {
-        window.scrollBy(0, 12);
-        scrolled = true;
-      }
-
-      if (scrolled) {
-        setScrollLayoutTick((t) => t + 1);
-      }
-      rafId = window.requestAnimationFrame(tick);
-    }
-
-    rafId = window.requestAnimationFrame(tick);
-    return () => {
-      window.cancelAnimationFrame(rafId);
-    };
-  }, [isActivatedDrag]);
-
-  // Global pointer tracking for move, resize, and unscheduled drag
-  useEffect(() => {
-    if (!isTrackingPointer) return;
-
-    function finishSession(commit: boolean) {
-      const current = dragSessionRef.current;
-      dragSessionRef.current = null;
-      setDragSession(null);
+    function finishResize(commit: boolean) {
+      const current = resizeSessionRef.current;
+      resizeSessionRef.current = null;
+      setResizeSession(null);
 
       if (!current?.activated) return;
-
-      suppressNextClickRef.current = true;
-      window.setTimeout(() => {
-        suppressNextClickRef.current = false;
-      }, 0);
-
       if (commit) {
-        const preview = computeCurrentPreview(current);
-        commitDragResult(current, preview);
+        commitResizeSession(current);
       }
     }
 
     function handlePointerMove(e: PointerEvent) {
-      const current = dragSessionRef.current;
+      const current = resizeSessionRef.current;
       if (!current) return;
-
       const dx = e.clientX - current.startClientX;
-      const dy = e.clientY - current.startClientY;
-      const threshold = current.mode === 'resize-start' || current.mode === 'resize-end' ? 3 : 5;
-      const activated = current.activated || Math.hypot(dx, dy) >= threshold;
-
+      const activated = current.activated || Math.abs(dx) >= 3;
       if (!activated) return;
-
       if (!current.activated) {
-        setHoveredBar(null);
+        setHoveredBlock(null);
       }
-
-      const updated: TimelineDragSession = {
+      const updated: ResizeSession = {
         ...current,
         currentClientX: e.clientX,
         currentClientY: e.clientY,
         activated: true,
       };
-      dragSessionRef.current = updated;
-      setDragSession(updated);
+      resizeSessionRef.current = updated;
+      setResizeSession(updated);
     }
 
     function handlePointerUp() {
-      finishSession(true);
+      finishResize(true);
     }
 
     function handlePointerCancel() {
-      finishSession(false);
+      finishResize(false);
     }
 
     function handleKeyDown(e: globalThis.KeyboardEvent) {
       if (e.key === 'Escape') {
         e.preventDefault();
-        finishSession(false);
+        finishResize(false);
       }
     }
 
@@ -975,115 +1200,243 @@ export function BoardTimelineView({
       window.removeEventListener('pointercancel', handlePointerCancel);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isTrackingPointer, computeCurrentPreview, commitDragResult]);
+  }, [isResizing, commitResizeSession]);
 
-  const activePreview = dragSession?.activated ? computeCurrentPreview(dragSession) : null;
-
-  function startBarMove(
-    e: ReactPointerEvent<HTMLDivElement>,
-    bar: TimelineBarItem,
-    rowKey: string,
-  ) {
-    if (e.button !== 0 || bar.job.id.startsWith('temp-')) return;
-    const trackRect = headerTrackRef.current?.getBoundingClientRect();
-    if (!trackRect || trackRect.width <= 0) return;
-
-    const grabDayIndex = clampDayIndex(e.clientX, trackRect, timeline.days.length);
-    const session: TimelineDragSession = {
-      mode: 'move',
-      jobId: bar.job.id,
-      bar,
-      initialRowKey: rowKey,
-      grabDayIndex,
-      startClientX: e.clientX,
-      startClientY: e.clientY,
-      currentClientX: e.clientX,
-      currentClientY: e.clientY,
-      activated: false,
-    };
-    dragSessionRef.current = session;
-    setDragSession(session);
-  }
-
-  function startBarResize(
+  function handleStartResize(
     e: ReactPointerEvent<HTMLDivElement>,
     mode: 'resize-start' | 'resize-end',
-    bar: TimelineBarItem,
+    segment: FloatBlockSegment,
     rowKey: string,
   ) {
-    if (e.button !== 0 || bar.job.id.startsWith('temp-')) return;
+    if (e.button !== 0 || segment.job.id.startsWith('temp-')) return;
     e.stopPropagation();
-    const session: TimelineDragSession = {
+    const session: ResizeSession = {
       mode,
-      jobId: bar.job.id,
-      bar,
-      initialRowKey: rowKey,
+      job: segment.job,
+      rowKey,
+      rangeStartKey: segment.rangeStartKey,
+      rangeEndKey: segment.rangeEndKey,
+      dateMode: segment.dateMode,
       startClientX: e.clientX,
-      startClientY: e.clientY,
       currentClientX: e.clientX,
       currentClientY: e.clientY,
       activated: false,
     };
-    dragSessionRef.current = session;
-    setDragSession(session);
+    resizeSessionRef.current = session;
+    setResizeSession(session);
   }
 
-  function startUnscheduledDrag(
-    e: ReactPointerEvent<HTMLDivElement>,
-    job: JobItem,
-    group: KanbanGroupInfo,
-  ) {
-    if (e.button !== 0 || job.id.startsWith('temp-')) return;
-    const session: TimelineDragSession = {
-      mode: 'schedule-unscheduled',
-      job,
-      group,
-      startClientX: e.clientX,
-      startClientY: e.clientY,
-      currentClientX: e.clientX,
-      currentClientY: e.clientY,
-      activated: false,
+  function handleExtendOneDay(segment: FloatBlockSegment) {
+    if (segment.job.id.startsWith('temp-')) return;
+    const nextEndKey = getNextEndDateKeyForExtend(segment.rangeStartKey, segment.rangeEndKey);
+    onUpdateJob(segment.job.id, {
+      startDate: toDueDateIso(segment.rangeStartKey),
+      dueDate: toDueDateIso(nextEndKey),
+    });
+  }
+
+  function handleShortenOneDay(segment: FloatBlockSegment) {
+    if (segment.job.id.startsWith('temp-')) return;
+    const prevEndKey = getPrevEndDateKeyForShorten(segment.rangeStartKey, segment.rangeEndKey);
+    if (!prevEndKey) return;
+    onUpdateJob(segment.job.id, {
+      startDate: toDueDateIso(segment.rangeStartKey),
+      dueDate: toDueDateIso(prevEndKey),
+    });
+  }
+
+  // --- @dnd-kit Drag Handlers ---
+
+  const dropPreview: DropPreviewInfo | null = useMemo(() => {
+    if (!activeDrag || !overCell) return null;
+
+    if (activeDrag.kind === 'unscheduled-job') {
+      const rowAssigneeId = overCell.rowKind === 'user' ? (overCell.user?.id ?? null) : null;
+      const isAlreadyAssignedToRow =
+        overCell.rowKind === 'user' &&
+        rowAssigneeId !== null &&
+        activeDrag.job.assignees.some((a) => a.id === rowAssigneeId);
+      const isUnassignedMatch =
+        overCell.rowKind === 'unassigned' && activeDrag.job.assignees.length === 0;
+      const assigneeDiffers = !isAlreadyAssignedToRow && !isUnassignedMatch;
+      const isSelfAssignFromNull =
+        overCell.rowKind === 'user' &&
+        activeDrag.job.assignees.length === 0 &&
+        currentUserId !== null &&
+        rowAssigneeId === currentUserId;
+      const isBlocked = !canManageStructure && assigneeDiffers && !isSelfAssignFromNull;
+
+      return {
+        targetRowKey: overCell.rowKey,
+        targetRowLabel: overCell.rowLabel,
+        newStartKey: overCell.dateKey,
+        newEndKey: overCell.dateKey,
+        allocatedDaySet: new Set([overCell.dateKey]),
+        deltaDays: 0,
+        datesChanged: true,
+        rowChanged: assigneeDiffers,
+        isBlocked,
+        blockedMessage: isBlocked
+          ? 'Apenas administradores e gestores podem atribuir a outro responsável'
+          : null,
+      };
+    }
+
+    const deltaDays = diffDateKeys(activeDrag.grabDateKey, overCell.dateKey);
+    const newStartKey = shiftDateKey(activeDrag.rangeStartKey, deltaDays);
+    const newEndKey = shiftDateKey(activeDrag.rangeEndKey, deltaDays);
+    const rowChanged = overCell.rowKey !== activeDrag.sourceRowKey;
+    const isBlocked = rowChanged && !canManageStructure;
+
+    return {
+      targetRowKey: overCell.rowKey,
+      targetRowLabel: overCell.rowLabel,
+      newStartKey,
+      newEndKey,
+      allocatedDaySet: new Set(getJobAllocatedDayKeys(newStartKey, newEndKey)),
+      deltaDays,
+      datesChanged: deltaDays !== 0,
+      rowChanged: rowChanged && !isBlocked,
+      isBlocked,
+      blockedMessage: isBlocked ? 'Reatribuição de responsável restrita a gestores' : null,
     };
-    dragSessionRef.current = session;
-    setDragSession(session);
+  }, [activeDrag, overCell, canManageStructure, currentUserId]);
+
+  function handleDragStart(event: DragStartEvent) {
+    const data = event.active.data.current;
+    if (!isFloatDraggableData(data)) return;
+    setHoveredBlock(null);
+    setActiveDrag(data);
+    setOverCell(null);
   }
 
-  function handleBarActivateClick(job: JobItem) {
-    if (suppressNextClickRef.current) {
-      suppressNextClickRef.current = false;
+  function handleDragOver(event: DragOverEvent) {
+    const overData = event.over?.data.current;
+    setOverCell(isFloatDroppableCellData(overData) ? overData : null);
+  }
+
+  function handleDragEnd(event: DragEndEvent) {
+    const dragData = event.active.data.current;
+    const overData = event.over?.data.current;
+
+    setActiveDrag(null);
+    setOverCell(null);
+
+    if (!isFloatDraggableData(dragData) || !isFloatDroppableCellData(overData)) {
       return;
     }
-    if (job.id.startsWith('temp-')) return;
-    setHoveredBar(null);
-    onOpenJobDetails(job);
-  }
 
-  function handleCardKeyDown(e: ReactKeyboardEvent<HTMLDivElement>, job: JobItem) {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      handleBarActivateClick(job);
+    if (dragData.kind === 'unscheduled-job') {
+      const rowAssigneeId = overData.rowKind === 'user' ? (overData.user?.id ?? null) : null;
+      const isAlreadyAssignedToRow =
+        overData.rowKind === 'user' &&
+        rowAssigneeId !== null &&
+        dragData.job.assignees.some((a) => a.id === rowAssigneeId);
+      const isUnassignedMatch =
+        overData.rowKind === 'unassigned' && dragData.job.assignees.length === 0;
+      const assigneeDiffers = !isAlreadyAssignedToRow && !isUnassignedMatch;
+      const isSelfAssignFromNull =
+        overData.rowKind === 'user' &&
+        dragData.job.assignees.length === 0 &&
+        currentUserId !== null &&
+        rowAssigneeId === currentUserId;
+
+      if (!canManageStructure && assigneeDiffers && !isSelfAssignFromNull) {
+        onToast?.(
+          'error',
+          'Apenas administradores e gestores podem atribuir jobs a outro responsável.',
+        );
+        return;
+      }
+
+      const isoDate = toDueDateIso(overData.dateKey);
+      const patch: JobUpdatePatch = {
+        startDate: isoDate,
+        dueDate: isoDate,
+      };
+
+      if (overData.rowKind === 'user' && overData.user) {
+        const targetUser = overData.user;
+        if (!dragData.job.assignees.some((a) => a.id === targetUser.id)) {
+          patch.assigneeIds = [targetUser.id];
+          patch.assignees = [targetUser];
+        }
+      } else if (overData.rowKind === 'unassigned' && dragData.job.assignees.length > 0) {
+        patch.assigneeIds = [];
+        patch.assignees = [];
+      }
+
+      onUpdateJob(dragData.job.id, patch);
+      return;
+    }
+
+    // dragData.kind === 'scheduled-job'
+    const deltaDays = diffDateKeys(dragData.grabDateKey, overData.dateKey);
+    const rowChanged = overData.rowKey !== dragData.sourceRowKey;
+    const datesChanged = deltaDays !== 0;
+
+    if (rowChanged && !canManageStructure) {
+      onToast?.(
+        'error',
+        'Apenas administradores e gestores podem reatribuir o responsável do job.',
+      );
+      return;
+    }
+
+    const patch: JobUpdatePatch = {};
+
+    if (datesChanged) {
+      const newStartKey = shiftDateKey(dragData.rangeStartKey, deltaDays);
+      const newEndKey = shiftDateKey(dragData.rangeEndKey, deltaDays);
+      if (dragData.dateMode === 'range') {
+        patch.startDate = toDueDateIso(newStartKey);
+        patch.dueDate = toDueDateIso(newEndKey);
+      } else if (dragData.dateMode === 'due-only') {
+        patch.dueDate = toDueDateIso(newEndKey);
+      } else {
+        patch.startDate = toDueDateIso(newStartKey);
+      }
+    }
+
+    if (rowChanged && canManageStructure) {
+      const assigneePatch = buildUpdatedAssigneesForRowMove(
+        dragData.job,
+        dragData.sourceRowKey,
+        overData,
+      );
+      if (assigneePatch) {
+        patch.assigneeIds = assigneePatch.assigneeIds;
+        patch.assignees = assigneePatch.assignees;
+      }
+    }
+
+    if (Object.keys(patch).length > 0) {
+      onUpdateJob(dragData.job.id, patch);
     }
   }
 
+  function handleDragCancel() {
+    setActiveDrag(null);
+    setOverCell(null);
+  }
+
+  // --- Navigation & Filter Controls ---
+
   function handlePrevPeriod() {
-    setHoveredBar(null);
-    setAnchorDateKey((prev) =>
-      zoom === 'month' ? shiftMonthDateKey(prev, -1) : shiftDateKey(prev, -7),
-    );
+    setHoveredBlock(null);
+    setAnchorDateKey((prev) => shiftDateKey(prev, -7));
   }
 
   function handleNextPeriod() {
-    setHoveredBar(null);
-    setAnchorDateKey((prev) =>
-      zoom === 'month' ? shiftMonthDateKey(prev, 1) : shiftDateKey(prev, 7),
-    );
+    setHoveredBlock(null);
+    setAnchorDateKey((prev) => shiftDateKey(prev, 7));
   }
 
   function handleGoToday() {
-    setHoveredBar(null);
+    setHoveredBlock(null);
     const todayKey = getTodayDateKey();
     pendingCenterTodayRef.current = true;
-    if (anchorDateKey === todayKey && timeline.todayIndex !== null) {
+    if (anchorDateKey === todayKey && floatData.todayIndex !== null) {
       pendingCenterTodayRef.current = false;
       centerOnTodayColumn();
       return;
@@ -1091,886 +1444,701 @@ export function BoardTimelineView({
     setAnchorDateKey(todayKey);
   }
 
-  function handleChangeZoom(nextZoom: TimelineZoom) {
-    if (nextZoom === zoom) return;
-    setHoveredBar(null);
-    const todayKey = getTodayDateKey();
-    if (nextZoom === '2weeks' && anchorDateKey.slice(0, 7) === todayKey.slice(0, 7)) {
-      setAnchorDateKey(todayKey);
-      pendingCenterTodayRef.current = true;
-    } else if (nextZoom === 'month') {
-      setAnchorDateKey((prev) => getMonthStartDateKey(prev));
-      if (anchorDateKey.slice(0, 7) === todayKey.slice(0, 7)) {
-        pendingCenterTodayRef.current = true;
-      }
-    }
-    setZoom(nextZoom);
+  function handleTogglePersonKey(key: string) {
+    setSelectedPersonKeys((prev) =>
+      prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key],
+    );
   }
 
-  function handleJumpToDate(dateKey: string) {
-    setHoveredBar(null);
-    setAnchorDateKey(zoom === 'month' ? getMonthStartDateKey(dateKey) : dateKey);
-  }
+  const resizePreview = useMemo(() => {
+    if (!resizeSession?.activated) return null;
+    const { startKey, endKey } = computeResizePreviewDates(resizeSession);
+    return {
+      rowKey: resizeSession.rowKey,
+      startKey,
+      endKey,
+      allocatedDaySet: new Set(getJobAllocatedDayKeys(startKey, endKey)),
+    };
+  }, [resizeSession, computeResizePreviewDates]);
+
+  const filteredPeopleOptions = useMemo(() => {
+    const q = peopleSearch.trim().toLowerCase();
+    if (!q) return floatData.filterPeopleOptions;
+    return floatData.filterPeopleOptions.filter((opt) => opt.label.toLowerCase().includes(q));
+  }, [floatData.filterPeopleOptions, peopleSearch]);
+
+  const selectedPeopleSummary = useMemo(() => {
+    if (selectedPersonKeys.length === 0) return 'Todas as pessoas';
+    if (selectedPersonKeys.length === 1) {
+      const match = floatData.filterPeopleOptions.find((opt) => opt.key === selectedPersonKeys[0]);
+      return match?.label ?? '1 pessoa';
+    }
+    return `${String(selectedPersonKeys.length)} pessoas`;
+  }, [selectedPersonKeys, floatData.filterPeopleOptions]);
 
   const filtersActive = hasActiveFilters(filters);
-  const totalDays = timeline.days.length;
-  const dayMinWidthPx = zoom === '2weeks' ? 62 : 38;
+  const totalDays = floatData.days.length;
+  const dayMinWidthPx = scale === 'week' ? (hideWeekends ? 176 : 148) : hideWeekends ? 124 : 108;
   const gridMinWidthPx = totalDays * dayMinWidthPx;
-  const todayLineLeftPercent =
-    timeline.todayIndex !== null ? ((timeline.todayIndex + 0.5) / totalDays) * 100 : null;
-
-  const draggedBarJobId =
-    dragSession?.activated && dragSession.mode !== 'schedule-unscheduled'
-      ? dragSession.jobId
-      : null;
-
-  const draggedUnscheduledJobId =
-    dragSession?.activated && dragSession.mode === 'schedule-unscheduled'
-      ? dragSession.job.id
-      : null;
+  const isAnyDragActive = activeDrag !== null || isActivatedResize;
+  const hoveredRowKey = hoveredBlock?.rowKey ?? null;
+  const hoveredJobId = hoveredBlock?.segment.job.id ?? null;
 
   return (
-    <div className={`space-y-4 pb-6 ${isActivatedDrag ? 'select-none' : ''}`}>
-      {/* Internal Float / Timeline Control Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#26292E] bg-[#16181A] px-3.5 py-2.5">
-        {/* Left: Period Navigation */}
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="inline-flex items-center overflow-hidden rounded-lg border border-[#26292E] bg-[#0E1012]">
-            <button
-              type="button"
-              onClick={handlePrevPeriod}
-              title={zoom === 'month' ? 'Mês anterior' : 'Semana anterior'}
-              className="inline-flex items-center gap-1 border-r border-[#26292E] px-2.5 py-1.5 text-xs font-medium text-[#D1D5DB] transition-colors hover:bg-[#1D2024] hover:text-[#F3F4F6]"
-            >
-              <ChevronLeft className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Anterior</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleGoToday}
-              title="Centralizar na data atual"
-              className={`border-r border-[#26292E] px-3 py-1.5 text-xs font-semibold transition-colors ${
-                timeline.todayIndex !== null
-                  ? 'bg-[#FACC15]/12 text-[#FACC15] hover:bg-[#FACC15]/20'
-                  : 'text-[#F3F4F6] hover:bg-[#1D2024] hover:text-[#FACC15]'
-              }`}
-            >
-              Hoje
-            </button>
-
-            <button
-              type="button"
-              onClick={handleNextPeriod}
-              title={zoom === 'month' ? 'Próximo mês' : 'Próxima semana'}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#D1D5DB] transition-colors hover:bg-[#1D2024] hover:text-[#F3F4F6]"
-            >
-              <span className="hidden sm:inline">Próximo</span>
-              <ChevronRight className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <h2 className="text-sm font-semibold tracking-tight text-[#F3F4F6] tabular-nums">
-              {timeline.periodLabel}
-            </h2>
-            <span className="rounded-md border border-[#26292E] bg-[#0E1012] px-2 py-0.5 text-[11px] font-medium text-[#9CA3AF] tabular-nums">
-              {timeline.visibleScheduledJobs}{' '}
-              {timeline.visibleScheduledJobs === 1 ? 'alocado' : 'alocados'}
-            </span>
-          </div>
-        </div>
-
-        {/* Right: Scale / Zoom & Group By */}
-        <div className="flex flex-wrap items-center gap-2.5">
-          {/* Scale Switcher */}
-          <div className="flex items-center gap-1.5">
-            <span className="hidden text-[11px] font-medium text-[#6B7280] md:inline">Escala:</span>
-            <div
-              role="group"
-              aria-label="Escala da timeline"
-              className="inline-flex rounded-lg border border-[#26292E] bg-[#0E1012] p-0.5"
-            >
+    <DndContext
+      sensors={sensors}
+      collisionDetection={floatCollisionDetection}
+      onDragStart={handleDragStart}
+      onDragOver={handleDragOver}
+      onDragEnd={handleDragEnd}
+      onDragCancel={handleDragCancel}
+    >
+      <div className={`space-y-4 pb-6 ${isAnyDragActive ? 'select-none' : ''}`}>
+        {/* Top Controls Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#26292E] bg-[#16181A] px-3.5 py-2.5">
+          {/* Left: Navigation + Period Label */}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="inline-flex items-center overflow-hidden rounded-lg border border-[#26292E] bg-[#0E1012]">
               <button
                 type="button"
-                onClick={() => {
-                  handleChangeZoom('2weeks');
-                }}
-                aria-pressed={zoom === '2weeks'}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                  zoom === '2weeks'
-                    ? 'bg-[#FACC15] font-semibold text-[#0E1012]'
-                    : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
-                }`}
+                onClick={handlePrevPeriod}
+                title="Semana anterior"
+                aria-label="Semana anterior"
+                className="inline-flex items-center justify-center border-r border-[#26292E] px-2.5 py-1.5 text-xs font-medium text-[#D1D5DB] transition-colors hover:bg-[#1D2024] hover:text-[#F3F4F6]"
               >
-                2 Semanas
+                <ChevronLeft className="h-3.5 w-3.5" />
               </button>
+
               <button
                 type="button"
-                onClick={() => {
-                  handleChangeZoom('month');
-                }}
-                aria-pressed={zoom === 'month'}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                  zoom === 'month'
-                    ? 'bg-[#FACC15] font-semibold text-[#0E1012]'
-                    : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                onClick={handleGoToday}
+                title="Ir para a semana atual"
+                className={`border-r border-[#26292E] px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  floatData.todayIndex !== null
+                    ? 'bg-[#FACC15]/12 text-[#FACC15] hover:bg-[#FACC15]/20'
+                    : 'text-[#F3F4F6] hover:bg-[#1D2024] hover:text-[#FACC15]'
                 }`}
               >
-                Mês
+                Hoje
+              </button>
+
+              <button
+                type="button"
+                onClick={handleNextPeriod}
+                title="Próxima semana"
+                aria-label="Próxima semana"
+                className="inline-flex items-center justify-center px-2.5 py-1.5 text-xs font-medium text-[#D1D5DB] transition-colors hover:bg-[#1D2024] hover:text-[#F3F4F6]"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
               </button>
             </div>
-          </div>
 
-          {/* Group Rows By Switcher */}
-          <div className="flex items-center gap-1.5">
-            <span className="hidden text-[11px] font-medium text-[#6B7280] md:inline">
-              Agrupar:
-            </span>
-            <div
-              role="group"
-              aria-label="Agrupar linhas da timeline"
-              className="inline-flex rounded-lg border border-[#26292E] bg-[#0E1012] p-0.5"
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  setGroupBy('assignee');
-                }}
-                aria-pressed={groupBy === 'assignee'}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                  groupBy === 'assignee'
-                    ? 'bg-[#1D2024] font-semibold text-[#FACC15] ring-1 ring-[#FACC15]/35'
-                    : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
-                }`}
-              >
-                <Users className="h-3.5 w-3.5" />
-                <span>Responsável</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setGroupBy('group');
-                }}
-                aria-pressed={groupBy === 'group'}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                  groupBy === 'group'
-                    ? 'bg-[#1D2024] font-semibold text-[#FACC15] ring-1 ring-[#FACC15]/35'
-                    : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
-                }`}
-              >
-                <Layers className="h-3.5 w-3.5" />
-                <span>Grupo do Board</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Empty Filter Banner */}
-      {filtersActive && timeline.totalFilteredJobs === 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#26292E] bg-[#16181A]/80 px-4 py-2.5 text-xs">
-          <div className="flex items-center gap-2 text-[#9CA3AF]">
-            <SearchX className="h-4 w-4 shrink-0 text-[#6B7280]" />
-            <span>Nenhum job corresponde aos filtros ativos nesta Timeline.</span>
-          </div>
-          <button
-            type="button"
-            onClick={onClearFilters}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#26292E] bg-[#0E1012] px-2.5 py-1 text-xs font-medium text-[#F3F4F6] hover:border-[#FACC15]/50 hover:text-[#FACC15]"
-          >
-            <RotateCcw className="h-3 w-3" />
-            Limpar filtros
-          </button>
-        </div>
-      )}
-
-      {/* Off-period Hint Banner */}
-      {timeline.totalScheduledJobs > 0 &&
-        timeline.visibleScheduledJobs === 0 &&
-        timeline.nearestScheduledDateKey && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#26292E] bg-[#16181A]/90 px-4 py-2.5 text-xs">
-            <div className="flex items-center gap-2 text-[#9CA3AF]">
-              <Calendar className="h-4 w-4 shrink-0 text-[#FACC15]" />
-              <span>
-                Nenhum job está alocado neste recorte de datas, mas há{' '}
-                <strong className="text-[#F3F4F6] tabular-nums">
-                  {timeline.totalScheduledJobs}
-                </strong>{' '}
-                {timeline.totalScheduledJobs === 1 ? 'job agendado' : 'jobs agendados'} em outro
-                período.
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold tracking-tight text-[#F3F4F6] tabular-nums">
+                {floatData.periodLabel}
+              </h2>
+              <span className="rounded-md border border-[#26292E] bg-[#0E1012] px-2 py-0.5 text-[11px] font-medium text-[#9CA3AF] tabular-nums">
+                {floatData.visibleScheduledJobs}{' '}
+                {floatData.visibleScheduledJobs === 1 ? 'alocado' : 'alocados'}
               </span>
             </div>
+          </div>
+
+          {/* Right: Scale, Hide Weekends, People Filter, Sort */}
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Scale Selector */}
+            <div
+              role="group"
+              aria-label="Escala da grade Float"
+              className="inline-flex rounded-lg border border-[#26292E] bg-[#0E1012] p-0.5"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setHoveredBlock(null);
+                  setScale('week');
+                }}
+                aria-pressed={scale === 'week'}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  scale === 'week'
+                    ? 'bg-[#FACC15] font-semibold text-[#0E1012]'
+                    : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                }`}
+              >
+                Semana (7d)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setHoveredBlock(null);
+                  setScale('2weeks');
+                }}
+                aria-pressed={scale === '2weeks'}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  scale === '2weeks'
+                    ? 'bg-[#FACC15] font-semibold text-[#0E1012]'
+                    : 'text-[#9CA3AF] hover:text-[#F3F4F6]'
+                }`}
+              >
+                2 Semanas (14d)
+              </button>
+            </div>
+
+            {/* Hide Weekends Toggle */}
             <button
               type="button"
               onClick={() => {
-                if (timeline.nearestScheduledDateKey) {
-                  handleJumpToDate(timeline.nearestScheduledDateKey);
-                }
+                setHoveredBlock(null);
+                setHideWeekends((prev) => !prev);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#FACC15]/40 bg-[#FACC15]/10 px-2.5 py-1 text-xs font-semibold text-[#FACC15] transition-colors hover:bg-[#FACC15]/20"
+              aria-pressed={hideWeekends}
+              title="Mostrar apenas dias úteis (Seg–Sex)"
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                hideWeekends
+                  ? 'border-[#FACC15]/50 bg-[#FACC15]/12 text-[#FACC15]'
+                  : 'border-[#26292E] bg-[#0E1012] text-[#9CA3AF] hover:border-[#3A3F47] hover:text-[#F3F4F6]'
+              }`}
             >
-              Ir para {formatDateKeyShort(timeline.nearestScheduledDateKey)}
+              <Briefcase className="h-3.5 w-3.5" />
+              <span>Ocultar fins de semana</span>
+            </button>
+
+            {/* Quick People Filter */}
+            <button
+              ref={peopleFilterBtnRef}
+              type="button"
+              onClick={() => {
+                setPeopleSearch('');
+                setIsPeopleMenuOpen((prev) => !prev);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                selectedPersonKeys.length > 0
+                  ? 'border-[#FACC15]/50 bg-[#FACC15]/12 text-[#FACC15]'
+                  : 'border-[#26292E] bg-[#0E1012] text-[#D1D5DB] hover:border-[#3A3F47] hover:text-[#F3F4F6]'
+              }`}
+            >
+              <Users className="h-3.5 w-3.5" />
+              <span className="max-w-[144px] truncate">{selectedPeopleSummary}</span>
+              <ChevronDown className="h-3 w-3 opacity-70" />
+            </button>
+
+            <FloatingPopover
+              isOpen={isPeopleMenuOpen}
+              anchorRef={peopleFilterBtnRef}
+              onClose={() => {
+                setIsPeopleMenuOpen(false);
+              }}
+              align="end"
+              minWidth={248}
+            >
+              <div className="space-y-1.5 p-1">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-[#6B7280]" />
+                  <input
+                    type="text"
+                    autoFocus
+                    value={peopleSearch}
+                    onChange={(e) => {
+                      setPeopleSearch(e.target.value);
+                    }}
+                    placeholder="Filtrar pessoa..."
+                    className="w-full rounded-lg border border-[#26292E] bg-[#0E1012] py-1.5 pr-2.5 pl-8 text-xs text-[#F3F4F6] placeholder-[#6B7280] focus:border-[#FACC15] focus:outline-hidden"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedPersonKeys([]);
+                    setIsPeopleMenuOpen(false);
+                  }}
+                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs ${
+                    selectedPersonKeys.length === 0
+                      ? 'bg-[#1D2024] font-semibold text-[#FACC15]'
+                      : 'text-[#D1D5DB] hover:bg-[#1D2024]/70'
+                  }`}
+                >
+                  <span>Todas as pessoas</span>
+                  {selectedPersonKeys.length === 0 && <Check className="h-3.5 w-3.5" />}
+                </button>
+
+                <div className="border-t border-[#26292E]" />
+
+                <div className="max-h-56 space-y-0.5 overflow-y-auto pr-0.5">
+                  {filteredPeopleOptions.length === 0 ? (
+                    <p className="px-2 py-3 text-center text-[11px] text-[#6B7280]">
+                      Nenhuma pessoa encontrada.
+                    </p>
+                  ) : (
+                    filteredPeopleOptions.map((option) => {
+                      const checked = selectedPersonKeys.includes(option.key);
+                      return (
+                        <button
+                          key={option.key}
+                          type="button"
+                          onClick={() => {
+                            handleTogglePersonKey(option.key);
+                          }}
+                          className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
+                            checked
+                              ? 'bg-[#1D2024] font-semibold text-[#F3F4F6]'
+                              : 'text-[#D1D5DB] hover:bg-[#1D2024]/70'
+                          }`}
+                        >
+                          <span
+                            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
+                              checked
+                                ? 'border-[#FACC15] bg-[#FACC15] text-[#0E1012]'
+                                : 'border-[#3A3F47] bg-[#0E1012] text-transparent'
+                            }`}
+                          >
+                            {checked && <Check className="h-3 w-3 stroke-[3]" />}
+                          </span>
+
+                          {option.user ? (
+                            <UserAvatar
+                              id={option.user.id}
+                              name={option.user.name}
+                              avatarUrl={option.user.avatarUrl}
+                              size="xs"
+                            />
+                          ) : (
+                            <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-dashed border-[#3A3F47] text-[#9CA3AF]">
+                              <UserX className="h-3 w-3" />
+                            </span>
+                          )}
+
+                          <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            </FloatingPopover>
+
+            {/* Row Sort Order */}
+            <button
+              type="button"
+              onClick={() => {
+                setSortOrder((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+              }}
+              title={
+                sortOrder === 'asc'
+                  ? 'Ordenado de A→Z (clique para Z→A)'
+                  : 'Ordenado de Z→A (clique para A→Z)'
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#26292E] bg-[#0E1012] px-2.5 py-1.5 text-xs font-semibold text-[#D1D5DB] transition-colors hover:border-[#FACC15]/50 hover:text-[#FACC15]"
+            >
+              {sortOrder === 'asc' ? (
+                <ArrowUpAZ className="h-3.5 w-3.5 text-[#FACC15]" />
+              ) : (
+                <ArrowDownZA className="h-3.5 w-3.5 text-[#FACC15]" />
+              )}
+              <span>{sortOrder === 'asc' ? 'A→Z' : 'Z→A'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Empty Filter Banner */}
+        {filtersActive && floatData.totalFilteredJobs === 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#26292E] bg-[#16181A]/80 px-4 py-2.5 text-xs">
+            <div className="flex items-center gap-2 text-[#9CA3AF]">
+              <SearchX className="h-4 w-4 shrink-0 text-[#6B7280]" />
+              <span>Nenhum job corresponde aos filtros ativos nesta Visão Float.</span>
+            </div>
+            <button
+              type="button"
+              onClick={onClearFilters}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#26292E] bg-[#0E1012] px-2.5 py-1 text-xs font-medium text-[#F3F4F6] hover:border-[#FACC15]/50 hover:text-[#FACC15]"
+            >
+              <RotateCcw className="h-3 w-3" />
+              Limpar filtros
             </button>
           </div>
         )}
 
-      {/* Main Timeline Grid */}
-      <section
-        aria-label="Grade da Timeline"
-        className="overflow-hidden rounded-xl border border-[#26292E] bg-[#16181A] shadow-sm"
-      >
-        <div ref={scrollContainerRef} className="overflow-x-auto">
-          <div className="w-max min-w-full">
-            {/* Grid Header */}
-            <div className="flex border-b border-[#26292E] bg-[#121417]">
-              {/* Left Sticky Column Header */}
-              <div
-                ref={leftStickyRef}
-                className="sticky left-0 z-30 flex w-[208px] shrink-0 flex-col justify-center border-r border-[#26292E] bg-[#121417] px-3.5 py-2.5 shadow-[4px_0_12px_rgba(0,0,0,0.35)] sm:w-[248px]"
-              >
-                <span className="text-[10px] font-semibold tracking-[0.08em] text-[#FACC15] uppercase">
-                  {groupBy === 'assignee' ? 'Equipe' : 'Grupos do Board'}
-                </span>
-                <span className="mt-0.5 text-[11px] text-[#9CA3AF] tabular-nums">
-                  {timeline.rows.length}{' '}
-                  {groupBy === 'assignee'
-                    ? timeline.rows.length === 1
-                      ? 'membro'
-                      : 'membros'
-                    : timeline.rows.length === 1
-                      ? 'grupo'
-                      : 'grupos'}
+        {/* Off-period Hint Banner */}
+        {floatData.totalScheduledJobs > 0 &&
+          floatData.visibleScheduledJobs === 0 &&
+          floatData.nearestScheduledDateKey && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#26292E] bg-[#16181A]/90 px-4 py-2.5 text-xs">
+              <div className="flex items-center gap-2 text-[#9CA3AF]">
+                <Calendar className="h-4 w-4 shrink-0 text-[#FACC15]" />
+                <span>
+                  Nenhum job alocado neste intervalo, mas há{' '}
+                  <strong className="text-[#F3F4F6] tabular-nums">
+                    {floatData.totalScheduledJobs}
+                  </strong>{' '}
+                  {floatData.totalScheduledJobs === 1 ? 'job agendado' : 'jobs agendados'} em outro
+                  período.
                 </span>
               </div>
-
-              {/* Date Columns Header */}
-              <div
-                ref={headerTrackRef}
-                className="relative grid flex-1"
-                style={{
-                  minWidth: `${String(gridMinWidthPx)}px`,
-                  gridTemplateColumns: `repeat(${String(totalDays)}, minmax(0, 1fr))`,
+              <button
+                type="button"
+                onClick={() => {
+                  if (floatData.nearestScheduledDateKey) {
+                    setHoveredBlock(null);
+                    setAnchorDateKey(floatData.nearestScheduledDateKey);
+                  }
                 }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#FACC15]/40 bg-[#FACC15]/10 px-2.5 py-1 text-xs font-semibold text-[#FACC15] transition-colors hover:bg-[#FACC15]/20"
               >
-                {timeline.days.map((day, idx) => {
-                  const isPreviewDay =
-                    activePreview !== null &&
-                    activePreview.targetRow !== null &&
-                    activePreview.isWithinWindow &&
-                    !activePreview.isDropBlocked &&
-                    idx >= activePreview.visStartIndex &&
-                    idx <= activePreview.visEndIndex;
+                Ir para {formatDateKeyShort(floatData.nearestScheduledDateKey)}
+              </button>
+            </div>
+          )}
 
-                  return (
-                    <div
-                      key={day.dateKey}
-                      ref={day.isToday ? todayCellRef : undefined}
-                      className={`relative flex flex-col items-center justify-center border-r border-[#26292E]/70 px-1 py-2 text-center transition-colors last:border-r-0 ${
-                        isPreviewDay
-                          ? 'bg-[#FACC15]/18'
-                          : day.isToday
-                            ? 'bg-[#FACC15]/12'
-                            : day.isWeekend
-                              ? 'bg-[#0B0C0E]/85'
-                              : 'bg-[#121417]'
-                      }`}
-                    >
-                      {(day.isToday || isPreviewDay) && (
-                        <span
-                          aria-hidden="true"
-                          className="absolute top-0 right-0 left-0 h-[2px] bg-[#FACC15]"
-                        />
-                      )}
+        {/* Main Float Capacity Grid */}
+        <section
+          aria-label="Grade de alocação de capacidade Float"
+          className="overflow-hidden rounded-xl border border-[#26292E] bg-[#16181A] shadow-sm"
+        >
+          <div ref={scrollContainerRef} className="overflow-x-auto">
+            <div className="w-max min-w-full">
+              {/* Grid Header */}
+              <div className="flex border-b border-[#26292E] bg-[#121417]">
+                {/* Sticky Top-Left Cell */}
+                <div
+                  ref={leftStickyRef}
+                  className="sticky left-0 z-30 flex w-[148px] shrink-0 flex-col items-center justify-center border-r border-[#26292E] bg-[#121417] px-3 py-3 text-center shadow-[4px_0_12px_rgba(0,0,0,0.35)] sm:w-[176px]"
+                >
+                  <span className="text-[10px] font-semibold tracking-[0.08em] text-[#FACC15] uppercase">
+                    Equipe
+                  </span>
+                  <span className="mt-0.5 text-[11px] text-[#9CA3AF] tabular-nums">
+                    {floatData.rows.length} {floatData.rows.length === 1 ? 'pessoa' : 'pessoas'}
+                  </span>
+                </div>
 
-                      <span
-                        className={`text-[10px] font-semibold tracking-wider uppercase ${
-                          day.isToday || isPreviewDay
-                            ? 'text-[#FACC15]'
-                            : day.isWeekend
-                              ? 'text-[#6B7280]'
-                              : 'text-[#9CA3AF]'
+                {/* Day Columns Header */}
+                <div
+                  ref={headerTrackRef}
+                  className="grid flex-1"
+                  style={{
+                    minWidth: `${String(gridMinWidthPx)}px`,
+                    gridTemplateColumns: `repeat(${String(totalDays)}, minmax(0, 1fr))`,
+                  }}
+                >
+                  {floatData.days.map((day, idx) => {
+                    const isPreviewDay =
+                      (dropPreview !== null &&
+                        !dropPreview.isBlocked &&
+                        dropPreview.allocatedDaySet.has(day.dateKey)) ||
+                      (resizePreview !== null && resizePreview.allocatedDaySet.has(day.dateKey));
+
+                    return (
+                      <div
+                        key={day.dateKey}
+                        ref={day.isToday ? todayCellRef : undefined}
+                        className={`relative flex flex-col items-center justify-center border-r border-[#26292E]/70 px-2 py-2.5 text-center transition-colors last:border-r-0 ${
+                          isPreviewDay
+                            ? 'bg-[#FACC15]/16'
+                            : day.isToday
+                              ? 'bg-[#FACC15]/10'
+                              : day.isWeekend
+                                ? 'bg-[#0B0C0E]/85'
+                                : 'bg-[#121417]'
                         }`}
                       >
-                        {zoom === '2weeks' ? day.weekdayShort : day.weekdayInitial}
-                      </span>
+                        {(day.isToday || isPreviewDay) && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute top-0 right-0 left-0 h-[3px] bg-[#FACC15]"
+                          />
+                        )}
 
-                      <div className="mt-0.5 flex items-baseline justify-center gap-0.5">
                         <span
-                          className={`text-xs font-bold tabular-nums ${
-                            day.isToday
-                              ? 'rounded bg-[#FACC15] px-1.5 py-0.5 text-[#0E1012]'
-                              : isPreviewDay
-                                ? 'text-[#FACC15]'
-                                : day.isWeekend
-                                  ? 'text-[#6B7280]'
-                                  : 'text-[#E5E7EB]'
+                          className={`text-[11px] font-semibold tracking-wider uppercase ${
+                            day.isToday || isPreviewDay
+                              ? 'text-[#FACC15]'
+                              : day.isWeekend
+                                ? 'text-[#6B7280]'
+                                : 'text-[#9CA3AF]'
                           }`}
                         >
-                          {day.dayNumber}
+                          {day.weekdayShort}
                         </span>
-                        {zoom === '2weeks' && (day.isFirstOfMonth || idx === 0) && (
-                          <span className="text-[9px] font-medium text-[#6B7280] uppercase">
-                            {day.monthShort}
+
+                        <div className="mt-1 flex items-baseline justify-center gap-1">
+                          <span
+                            className={`inline-flex min-w-[28px] items-center justify-center rounded-md px-1.5 py-0.5 text-lg leading-none font-bold tabular-nums ${
+                              day.isToday
+                                ? 'bg-[#FACC15] text-[#0E1012] shadow-sm'
+                                : isPreviewDay
+                                  ? 'text-[#FACC15]'
+                                  : day.isWeekend
+                                    ? 'text-[#6B7280]'
+                                    : 'text-[#F3F4F6]'
+                            }`}
+                          >
+                            {day.dayNumberShort}
                           </span>
-                        )}
+                          {(day.isFirstOfMonth || idx === 0) && (
+                            <span className="text-[10px] font-semibold text-[#6B7280] uppercase">
+                              {day.monthShort}
+                            </span>
+                          )}
+                        </div>
                       </div>
-
-                      {day.isToday && (
-                        <span
-                          aria-hidden="true"
-                          className="absolute bottom-0 left-1/2 h-1.5 w-1.5 -translate-x-1/2 translate-y-1/2 rounded-full bg-[#FACC15] shadow-[0_0_6px_rgba(250,204,21,0.9)]"
-                        />
-                      )}
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
-            </div>
 
-            {/* Grid Body Rows */}
-            {timeline.rows.length === 0 ? (
-              <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
-                <Calendar className="h-7 w-7 text-[#4B5563]" />
-                <p className="mt-2.5 text-xs font-semibold text-[#D1D5DB]">
-                  Nenhuma linha para exibir neste filtro
-                </p>
-                <p className="mt-1 max-w-md text-[11px] text-[#6B7280]">
-                  Ajuste os filtros na barra superior ou defina datas de início e prazo nos jobs do
-                  board.
-                </p>
-              </div>
-            ) : (
-              <div className="relative divide-y divide-[#26292E]/80">
-                {timeline.rows.map((row) => {
-                  const rowHeight = Math.max(
-                    MIN_ROW_HEIGHT,
-                    ROW_PAD_Y * 2 + row.laneCount * BAR_HEIGHT + (row.laneCount - 1) * BAR_GAP,
-                  );
+              {/* Grid Body Rows */}
+              {floatData.rows.length === 0 ? (
+                <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
+                  <Calendar className="h-7 w-7 text-[#4B5563]" />
+                  <p className="mt-2.5 text-xs font-semibold text-[#D1D5DB]">
+                    Nenhuma pessoa para exibir neste filtro
+                  </p>
+                  <p className="mt-1 max-w-md text-[11px] text-[#6B7280]">
+                    Ajuste o filtro de pessoas ou os filtros do board para visualizar a capacidade
+                    da equipe.
+                  </p>
+                </div>
+              ) : (
+                <div className="divide-y divide-[#26292E]/80">
+                  {floatData.rows.map((row) => {
+                    const isTargetDropRow =
+                      dropPreview !== null && dropPreview.targetRowKey === row.key;
+                    const isRowBlocked =
+                      dropPreview !== null &&
+                      dropPreview.targetRowKey === row.key &&
+                      dropPreview.isBlocked;
 
-                  const isTargetPreviewRow =
-                    activePreview !== null && activePreview.targetRow?.key === row.key;
-                  const isRowDropBlocked =
-                    activePreview !== null &&
-                    activePreview.targetRow?.key === row.key &&
-                    activePreview.isDropBlocked;
+                    const activeDraggedJobIdOnRow =
+                      activeDrag?.kind === 'scheduled-job' && activeDrag.sourceRowKey === row.key
+                        ? activeDrag.job.id
+                        : null;
 
-                  return (
-                    <div
-                      key={row.key}
-                      ref={(el) => {
-                        setRowRef(row.key, el);
-                      }}
-                      className={`group/trow flex transition-colors ${
-                        isRowDropBlocked
-                          ? 'bg-[#EF4444]/[0.06]'
-                          : isTargetPreviewRow
-                            ? 'bg-[#FACC15]/[0.05]'
-                            : 'hover:bg-[#1A1D22]/45'
-                      }`}
-                    >
-                      {/* Sticky Left Cell */}
-                      <div
-                        className={`sticky left-0 z-20 flex w-[208px] shrink-0 items-center justify-between gap-2.5 border-r border-[#26292E] px-3.5 py-2.5 shadow-[4px_0_12px_rgba(0,0,0,0.35)] transition-colors sm:w-[248px] ${
-                          isRowDropBlocked
-                            ? 'bg-[#221518]'
-                            : isTargetPreviewRow
-                              ? 'bg-[#20221C]'
-                              : 'bg-[#16181A] group-hover/trow:bg-[#1B1E23]'
-                        }`}
-                      >
-                        <div className="flex min-w-0 items-center gap-2.5">
+                    const activeHoveredJobIdOnRow = hoveredRowKey === row.key ? hoveredJobId : null;
+
+                    return (
+                      <div key={row.key} className="group/frow flex items-stretch">
+                        {/* Sticky Left Person Vertical Card */}
+                        <div
+                          className={`sticky left-0 z-20 flex w-[148px] shrink-0 flex-col items-center justify-center gap-1.5 border-r border-[#26292E] px-3 py-3 text-center shadow-[4px_0_12px_rgba(0,0,0,0.35)] transition-colors sm:w-[176px] ${
+                            isRowBlocked
+                              ? 'bg-[#231518]'
+                              : isTargetDropRow
+                                ? 'bg-[#20221C]'
+                                : 'bg-[#16181A] group-hover/frow:bg-[#1A1D22]'
+                          }`}
+                        >
                           {row.kind === 'user' && row.user ? (
                             <UserAvatar
                               id={row.user.id}
                               name={row.user.name}
                               avatarUrl={row.user.avatarUrl}
-                              size="sm"
+                              size="lg"
                             />
-                          ) : row.kind === 'unassigned' ? (
-                            <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-dashed border-[#3A3F47] bg-[#0E1012] text-[#9CA3AF]">
-                              <UserX className="h-3.5 w-3.5" />
-                            </span>
                           ) : (
-                            <span
-                              className="h-6 w-1.5 shrink-0 rounded-full"
-                              style={{ backgroundColor: row.color }}
-                            />
+                            <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-dashed border-[#3A3F47] bg-[#0E1012] text-[#9CA3AF]">
+                              <UserX className="h-4 w-4" />
+                            </span>
                           )}
 
-                          <div className="min-w-0">
-                            <p
-                              title={row.label}
-                              className={`truncate text-xs font-medium ${
-                                isTargetPreviewRow && !isRowDropBlocked
-                                  ? 'text-[#FACC15]'
-                                  : row.kind === 'unassigned'
-                                    ? 'text-[#9CA3AF] italic'
-                                    : 'text-[#F3F4F6]'
-                              }`}
-                            >
-                              {row.label}
-                            </p>
-                            {row.totalScheduledCount > row.jobsInPeriodCount && (
-                              <p className="truncate text-[10px] text-[#6B7280] tabular-nums">
-                                +{row.totalScheduledCount - row.jobsInPeriodCount} fora do período
-                              </p>
+                          <p
+                            title={row.label}
+                            className={`line-clamp-2 text-xs leading-tight font-semibold ${
+                              isTargetDropRow && !isRowBlocked
+                                ? 'text-[#FACC15]'
+                                : row.kind === 'unassigned'
+                                  ? 'text-[#9CA3AF] italic'
+                                  : 'text-[#F3F4F6]'
+                            }`}
+                          >
+                            {row.label}
+                          </p>
+
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold tabular-nums ${
+                              row.hasOverload
+                                ? 'border-[#EF4444]/45 bg-[#EF4444]/12 text-[#FCA5A5]'
+                                : row.totalHoursInPeriod > 0
+                                  ? 'border-[#26292E] bg-[#0E1012] text-[#D1D5DB]'
+                                  : 'border-[#26292E]/70 bg-[#0E1012]/60 text-[#6B7280]'
+                            }`}
+                          >
+                            {formatFloatHoursCompact(row.totalHoursInPeriod)}
+                            {row.jobsInPeriodCount > 0 && (
+                              <span className="text-[#6B7280]">
+                                · {row.jobsInPeriodCount}{' '}
+                                {row.jobsInPeriodCount === 1 ? 'job' : 'jobs'}
+                              </span>
                             )}
-                          </div>
+                          </span>
                         </div>
 
-                        <span
-                          title={`${String(row.jobsInPeriodCount)} ${
-                            row.jobsInPeriodCount === 1 ? 'job no período' : 'jobs no período'
-                          }${
-                            row.totalScheduledCount > row.jobsInPeriodCount
-                              ? ` (${String(row.totalScheduledCount)} agendados no total)`
-                              : ''
-                          }`}
-                          className={`inline-flex h-5 min-w-[22px] shrink-0 items-center justify-center rounded-full border px-1.5 text-[10px] font-semibold tabular-nums ${
-                            row.jobsInPeriodCount > 0
-                              ? 'border-[#FACC15]/35 bg-[#FACC15]/10 text-[#FACC15]'
-                              : 'border-[#26292E] bg-[#0E1012] text-[#6B7280]'
-                          }`}
-                        >
-                          {row.jobsInPeriodCount}
-                        </span>
-                      </div>
-
-                      {/* Timeline Track Area */}
-                      <div
-                        className="relative flex-1"
-                        style={{
-                          minWidth: `${String(gridMinWidthPx)}px`,
-                          height: `${String(rowHeight)}px`,
-                        }}
-                      >
-                        {/* Day Columns Background */}
+                        {/* Day Cells Track */}
                         <div
-                          className="absolute inset-0 grid"
+                          className="grid flex-1"
                           style={{
+                            minWidth: `${String(gridMinWidthPx)}px`,
                             gridTemplateColumns: `repeat(${String(totalDays)}, minmax(0, 1fr))`,
                           }}
                         >
-                          {timeline.days.map((day, dayIdx) => {
-                            const isPreviewCell =
-                              activePreview !== null &&
-                              activePreview.targetRow?.key === row.key &&
-                              activePreview.isWithinWindow &&
-                              dayIdx >= activePreview.visStartIndex &&
-                              dayIdx <= activePreview.visEndIndex;
+                          {floatData.days.map((day) => {
+                            const cell: FloatDayCellData = row.dayCells[day.dateKey] ?? {
+                              dateKey: day.dateKey,
+                              blocks: [],
+                              totalHours: 0,
+                              isOverloaded: false,
+                            };
+
+                            const isDropPreviewCell =
+                              dropPreview !== null &&
+                              dropPreview.targetRowKey === row.key &&
+                              dropPreview.allocatedDaySet.has(day.dateKey);
+
+                            const isResizePreviewCell =
+                              resizePreview !== null &&
+                              resizePreview.rowKey === row.key &&
+                              resizePreview.allocatedDaySet.has(day.dateKey);
 
                             return (
-                              <div
+                              <FloatDayCell
                                 key={day.dateKey}
-                                className={`h-full border-r border-[#26292E]/45 transition-colors last:border-r-0 ${
-                                  isPreviewCell
-                                    ? isRowDropBlocked
-                                      ? 'bg-[#EF4444]/15'
-                                      : 'bg-[#FACC15]/12'
-                                    : day.isToday
-                                      ? 'bg-[#FACC15]/[0.045]'
-                                      : day.isWeekend
-                                        ? 'bg-[#0B0C0E]/60'
-                                        : ''
-                                }`}
+                                row={row}
+                                day={day}
+                                cell={cell}
+                                board={board}
+                                isPreviewTarget={isDropPreviewCell || isResizePreviewCell}
+                                isPreviewBlocked={isDropPreviewCell && isRowBlocked}
+                                draggedJobIdOnRow={activeDraggedJobIdOnRow}
+                                hoveredJobIdOnRow={activeHoveredJobIdOnRow}
+                                isAnyDragActive={isAnyDragActive}
+                                onHoverChange={setHoveredBlock}
+                                onStartResize={handleStartResize}
+                                onExtendOneDay={handleExtendOneDay}
+                                onShortenOneDay={handleShortenOneDay}
+                                onOpenJobDetails={onOpenJobDetails}
                               />
                             );
                           })}
                         </div>
-
-                        {/* Vertical "Hoje" Line */}
-                        {todayLineLeftPercent !== null && (
-                          <div
-                            aria-hidden="true"
-                            style={{ left: `${String(todayLineLeftPercent)}%` }}
-                            className="pointer-events-none absolute top-0 bottom-0 z-[5] w-[2px] -translate-x-1/2 bg-[#FACC15]/55"
-                          />
-                        )}
-
-                        {/* Stacked Allocation Bars */}
-                        {row.bars.map((bar) => {
-                          const statusMeta = resolveLabelMeta(
-                            board.labels,
-                            'STATUS',
-                            bar.job.status,
-                          );
-                          const isTemp = bar.job.id.startsWith('temp-');
-                          const isBeingDragged = draggedBarJobId === bar.job.id;
-                          const spanDays = bar.endIndex - bar.startIndex + 1;
-                          const leftPercent = (bar.startIndex / totalDays) * 100;
-                          const widthPercent = (spanDays / totalDays) * 100;
-                          const insetLeft = bar.clippedLeft ? 0 : 3;
-                          const insetRight = bar.clippedRight ? 0 : 3;
-                          const topPx = ROW_PAD_Y + bar.laneIndex * (BAR_HEIGHT + BAR_GAP);
-                          const isNarrowCell = zoom === 'month' && spanDays === 1;
-                          const handleWidthClass = isNarrowCell ? 'w-1.5' : 'w-2';
-
-                          return (
-                            <div
-                              key={bar.job.id}
-                              role="button"
-                              tabIndex={isTemp ? -1 : 0}
-                              aria-disabled={isTemp}
-                              title={getBarTooltipTitle(bar, board)}
-                              onPointerDown={(e) => {
-                                startBarMove(e, bar, row.key);
-                              }}
-                              onMouseEnter={(e) => {
-                                if (dragSessionRef.current?.activated) return;
-                                const rect = e.currentTarget.getBoundingClientRect();
-                                setHoveredBar({
-                                  bar,
-                                  rect: {
-                                    top: rect.top,
-                                    bottom: rect.bottom,
-                                    left: rect.left,
-                                    right: rect.right,
-                                    width: rect.width,
-                                  },
-                                });
-                              }}
-                              onMouseLeave={() => {
-                                setHoveredBar((prev) =>
-                                  prev?.bar.job.id === bar.job.id ? null : prev,
-                                );
-                              }}
-                              onClick={() => {
-                                handleBarActivateClick(bar.job);
-                              }}
-                              onKeyDown={(e) => {
-                                handleCardKeyDown(e, bar.job);
-                              }}
-                              style={{
-                                left: `calc(${String(leftPercent)}% + ${String(insetLeft)}px)`,
-                                width: `calc(${String(widthPercent)}% - ${String(insetLeft + insetRight)}px)`,
-                                top: `${String(topPx)}px`,
-                                height: `${String(BAR_HEIGHT)}px`,
-                                backgroundColor: `${statusMeta.color}26`,
-                                borderColor: bar.isOverdue
-                                  ? 'rgba(226, 68, 92, 0.72)'
-                                  : `${statusMeta.color}66`,
-                                borderLeftColor: statusMeta.color,
-                                borderLeftWidth: bar.clippedLeft ? '1px' : '3px',
-                              }}
-                              className={`group/bar absolute z-10 flex items-center gap-1.5 overflow-hidden border px-2 text-left shadow-xs select-none transition-opacity focus:z-20 focus:ring-2 focus:ring-[#FACC15] focus:outline-hidden ${
-                                isTemp
-                                  ? 'cursor-default opacity-60'
-                                  : 'touch-none cursor-grab hover:z-20 hover:brightness-125 hover:ring-1 hover:ring-[#FACC15]/70 active:cursor-grabbing'
-                              } ${isBeingDragged ? 'border-dashed opacity-25' : ''} ${
-                                bar.clippedLeft ? 'rounded-l-none' : 'rounded-l-md'
-                              } ${bar.clippedRight ? 'rounded-r-none' : 'rounded-r-md'}`}
-                            >
-                              {/* Left Resize Handle */}
-                              {!bar.clippedLeft && !isTemp && (
-                                <div
-                                  role="presentation"
-                                  title="Arraste para ajustar data de início"
-                                  onPointerDown={(e) => {
-                                    startBarResize(e, 'resize-start', bar, row.key);
-                                  }}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                  }}
-                                  className={`group/handle absolute inset-y-0 left-0 z-20 flex ${handleWidthClass} cursor-ew-resize items-center justify-center`}
-                                >
-                                  <span className="h-4 w-[2px] rounded-full bg-white/0 transition-colors group-hover/bar:bg-white/45 group-hover/handle:bg-[#FACC15]" />
-                                </div>
-                              )}
-
-                              {bar.clippedLeft && (
-                                <ChevronLeft className="-ml-1 h-3 w-3 shrink-0 text-[#9CA3AF]" />
-                              )}
-
-                              {bar.dateMode === 'due-only' && !isNarrowCell && (
-                                <span
-                                  title="Marco de prazo (1 dia)"
-                                  style={{ color: statusMeta.color }}
-                                  className="shrink-0"
-                                >
-                                  <Flag className="h-3 w-3" />
-                                </span>
-                              )}
-
-                              {bar.dateMode === 'start-only' && !isNarrowCell && (
-                                <span
-                                  title="Apenas data de início (duração padrão de 1 dia)"
-                                  style={{ color: statusMeta.color }}
-                                  className="shrink-0"
-                                >
-                                  <Calendar className="h-3 w-3" />
-                                </span>
-                              )}
-
-                              {groupBy === 'group' &&
-                                bar.job.assignees.length > 0 &&
-                                !isNarrowCell && (
-                                  <span className="shrink-0">
-                                    <AssigneeAvatarGroup assignees={bar.job.assignees} size="xs" />
-                                  </span>
-                                )}
-
-                              {groupBy === 'assignee' &&
-                                bar.dateMode === 'range' &&
-                                !isNarrowCell && (
-                                  <span
-                                    title={`Grupo: ${bar.group.name}`}
-                                    style={{ backgroundColor: bar.group.color }}
-                                    className="h-2 w-2 shrink-0 rounded-full ring-1 ring-black/40"
-                                  />
-                                )}
-
-                              <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-[#F3F4F6] group-hover/bar:text-white">
-                                {bar.job.title}
-                              </span>
-
-                              {bar.isOverdue && (
-                                <span
-                                  title="Prazo vencido"
-                                  className="inline-flex shrink-0 items-center text-[#FCA5A5]"
-                                >
-                                  <AlertTriangle className="h-3 w-3" />
-                                </span>
-                              )}
-
-                              {bar.clippedRight && (
-                                <ChevronRight className="-mr-1 h-3 w-3 shrink-0 text-[#9CA3AF]" />
-                              )}
-
-                              {/* Right Resize Handle */}
-                              {!bar.clippedRight && !isTemp && (
-                                <div
-                                  role="presentation"
-                                  title="Arraste para ajustar prazo final"
-                                  onPointerDown={(e) => {
-                                    startBarResize(e, 'resize-end', bar, row.key);
-                                  }}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                  }}
-                                  className={`group/handle absolute inset-y-0 right-0 z-20 flex ${handleWidthClass} cursor-ew-resize items-center justify-center`}
-                                >
-                                  <span className="h-4 w-[2px] rounded-full bg-white/0 transition-colors group-hover/bar:bg-white/45 group-hover/handle:bg-[#FACC15]" />
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-
-                        {/* Live Snapped Preview Ghost Bar inside Target Row */}
-                        {activePreview !== null &&
-                          activePreview.targetRow?.key === row.key &&
-                          activePreview.isWithinWindow &&
-                          !activePreview.isDropBlocked && (
-                            <div
-                              aria-hidden="true"
-                              style={{
-                                left: `calc(${String((activePreview.visStartIndex / totalDays) * 100)}% + ${String(activePreview.clippedLeft ? 0 : 3)}px)`,
-                                width: `calc(${String(((activePreview.visEndIndex - activePreview.visStartIndex + 1) / totalDays) * 100)}% - ${String((activePreview.clippedLeft ? 0 : 3) + (activePreview.clippedRight ? 0 : 3))}px)`,
-                                top: `${String(
-                                  dragSession &&
-                                    dragSession.mode !== 'schedule-unscheduled' &&
-                                    activePreview.targetRow?.key === dragSession.initialRowKey
-                                    ? ROW_PAD_Y + dragSession.bar.laneIndex * (BAR_HEIGHT + BAR_GAP)
-                                    : ROW_PAD_Y,
-                                )}px`,
-                                height: `${String(BAR_HEIGHT)}px`,
-                              }}
-                              className={`pointer-events-none absolute z-30 flex items-center justify-between gap-1.5 overflow-hidden border border-[#FACC15] bg-[#FACC15]/20 px-2 shadow-[0_8px_22px_rgba(0,0,0,0.65)] ring-2 ring-[#FACC15]/40 backdrop-blur-[1px] ${
-                                activePreview.clippedLeft ? 'rounded-l-none' : 'rounded-l-md'
-                              } ${activePreview.clippedRight ? 'rounded-r-none' : 'rounded-r-md'}`}
-                            >
-                              <span className="truncate text-[11px] font-semibold text-[#FEF08A]">
-                                {dragSession?.mode === 'schedule-unscheduled'
-                                  ? dragSession.job.title
-                                  : dragSession?.bar.job.title}
-                              </span>
-                              <span className="shrink-0 rounded bg-[#0E1012]/80 px-1.5 py-0.5 text-[10px] font-bold text-[#FACC15] tabular-nums">
-                                {activePreview.newRangeStartKey === activePreview.newRangeEndKey
-                                  ? formatDateKeyShort(activePreview.newRangeStartKey)
-                                  : `${formatDateKeyShort(activePreview.newRangeStartKey)}→${formatDateKeyShort(activePreview.newRangeEndKey)}`}
-                              </span>
-                            </div>
-                          )}
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
-        </div>
 
-        {/* Compact Status & Indicators Legend Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#26292E] bg-[#121417] px-3.5 py-2 text-[10px] text-[#9CA3AF]">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            {statusLabels.map((lbl) => (
-              <span key={lbl.key} className="inline-flex items-center gap-1.5">
-                <span className="h-2 w-2 rounded-full" style={{ backgroundColor: lbl.color }} />
-                <span>{lbl.label}</span>
+          {/* Status & Capacity Legend Footer */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#26292E] bg-[#121417] px-3.5 py-2 text-[10px] text-[#9CA3AF]">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              {statusLabels.map((lbl) => (
+                <span key={lbl.key} className="inline-flex items-center gap-1.5">
+                  <span
+                    className={`h-2.5 w-2.5 rounded-sm ${lbl.isDone ? 'opacity-45' : ''}`}
+                    style={{ backgroundColor: lbl.color }}
+                  />
+                  <span className={lbl.isDone ? 'text-[#6B7280]' : ''}>{lbl.label}</span>
+                </span>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[#6B7280]">
+              <span className="inline-flex items-center gap-1">
+                <Clock className="h-3 w-3 text-[#9CA3AF]" />
+                Capacidade padrão: {DAILY_CAPACITY_HOURS}h/dia
               </span>
-            ))}
+              <span className="inline-flex items-center gap-1 text-[#FCA5A5]">
+                <AlertTriangle className="h-3 w-3 text-[#EF4444]" />
+                Sobrecarga (&gt;{DAILY_CAPACITY_HOURS}h)
+              </span>
+              <span className="inline-flex items-center gap-1 text-[#FACC15]">
+                <span className="h-2.5 w-2.5 rounded-sm bg-[#FACC15]" />
+                Hoje
+              </span>
+            </div>
           </div>
+        </section>
 
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[#6B7280]">
-            <span className="inline-flex items-center gap-1">
-              <Flag className="h-3 w-3 text-[#9CA3AF]" />
-              Marco de prazo
-            </span>
-            <span className="inline-flex items-center gap-1 text-[#FCA5A5]">
-              <AlertTriangle className="h-3 w-3" />
-              Atrasado
-            </span>
-            <span className="inline-flex items-center gap-1 text-[#FACC15]">
-              <span className="h-2.5 w-0.5 rounded-full bg-[#FACC15]" />
-              Hoje
-            </span>
-          </div>
-        </div>
-      </section>
-
-      {/* Collapsible Unscheduled Jobs Section */}
-      <section
-        aria-label="Jobs sem datas definidas"
-        className="overflow-hidden rounded-xl border border-[#26292E] bg-[#16181A]"
-      >
-        <button
-          type="button"
-          onClick={() => {
-            setIsUnscheduledOpen((prev) => !prev);
-          }}
-          aria-expanded={isUnscheduledOpen}
-          className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-[#1D2024]/70"
+        {/* Collapsible Unscheduled Jobs Section */}
+        <section
+          aria-label="Jobs sem datas definidas"
+          className="overflow-hidden rounded-xl border border-[#26292E] bg-[#16181A]"
         >
-          <div className="flex min-w-0 items-center gap-2.5">
-            {isUnscheduledOpen ? (
-              <ChevronDown className="h-4 w-4 shrink-0 text-[#9CA3AF]" />
-            ) : (
-              <ChevronRight className="h-4 w-4 shrink-0 text-[#9CA3AF]" />
-            )}
-            <CalendarOff className="h-4 w-4 shrink-0 text-[#FACC15]" />
-            <span className="text-xs font-semibold text-[#F3F4F6]">Sem datas definidas</span>
-            <span
-              className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold tabular-nums ${
-                timeline.unscheduledJobs.length > 0
-                  ? 'border-[#FACC15]/35 bg-[#FACC15]/10 text-[#FACC15]'
-                  : 'border-[#26292E] bg-[#0E1012] text-[#6B7280]'
-              }`}
-            >
-              {timeline.unscheduledJobs.length}
+          <button
+            type="button"
+            onClick={() => {
+              setIsUnscheduledOpen((prev) => !prev);
+            }}
+            aria-expanded={isUnscheduledOpen}
+            className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-[#1D2024]/70"
+          >
+            <div className="flex min-w-0 items-center gap-2.5">
+              {isUnscheduledOpen ? (
+                <ChevronDown className="h-4 w-4 shrink-0 text-[#9CA3AF]" />
+              ) : (
+                <ChevronRight className="h-4 w-4 shrink-0 text-[#9CA3AF]" />
+              )}
+              <CalendarOff className="h-4 w-4 shrink-0 text-[#FACC15]" />
+              <span className="text-xs font-semibold text-[#F3F4F6]">Sem datas definidas</span>
+              <span
+                className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold tabular-nums ${
+                  floatData.unscheduledJobs.length > 0
+                    ? 'border-[#FACC15]/35 bg-[#FACC15]/10 text-[#FACC15]'
+                    : 'border-[#26292E] bg-[#0E1012] text-[#6B7280]'
+                }`}
+              >
+                {floatData.unscheduledJobs.length}
+              </span>
+            </div>
+
+            <span className="hidden text-[11px] text-[#6B7280] sm:inline">
+              Arraste um job para qualquer dia e pessoa na grade para agendar
             </span>
-          </div>
+          </button>
 
-          <span className="hidden text-[11px] text-[#6B7280] sm:inline">
-            Arraste para a grade para agendar ou clique para abrir
-          </span>
-        </button>
-
-        {isUnscheduledOpen && (
-          <div className="border-t border-[#26292E] bg-[#121417]/60 p-3.5">
-            {timeline.unscheduledJobs.length === 0 ? (
-              <p className="py-2 text-center text-xs text-[#6B7280]">
-                {filtersActive && timeline.totalFilteredJobs === 0
-                  ? 'Nenhum job sem datas corresponde aos filtros ativos.'
-                  : 'Todos os jobs filtrados possuem data de início ou prazo definidos.'}
-              </p>
-            ) : (
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                {timeline.unscheduledJobs.map(({ job, group }) => {
-                  const statusMeta = resolveLabelMeta(board.labels, 'STATUS', job.status);
-                  const priorityMeta = resolveLabelMeta(board.labels, 'PRIORITY', job.priority);
-                  const isTemp = job.id.startsWith('temp-');
-                  const isDragged = draggedUnscheduledJobId === job.id;
-
-                  return (
-                    <div
+          {isUnscheduledOpen && (
+            <div className="border-t border-[#26292E] bg-[#121417]/60 p-3.5">
+              {floatData.unscheduledJobs.length === 0 ? (
+                <p className="py-2 text-center text-xs text-[#6B7280]">
+                  {filtersActive && floatData.totalFilteredJobs === 0
+                    ? 'Nenhum job sem datas corresponde aos filtros ativos.'
+                    : 'Todos os jobs filtrados possuem data de início ou prazo definidos.'}
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {floatData.unscheduledJobs.map(({ job, group }) => (
+                    <FloatUnscheduledCard
                       key={job.id}
-                      role="button"
-                      tabIndex={isTemp ? -1 : 0}
-                      aria-disabled={isTemp}
-                      onPointerDown={(e) => {
-                        startUnscheduledDrag(e, job, group);
-                      }}
-                      onClick={() => {
-                        handleBarActivateClick(job);
-                      }}
-                      onKeyDown={(e) => {
-                        handleCardKeyDown(e, job);
-                      }}
-                      style={{ borderLeftColor: group.color }}
-                      className={`group/unsched flex flex-col justify-between gap-2 rounded-xl border border-[#26292E] border-l-[3px] bg-[#16181A] p-3 text-left transition-colors select-none ${
-                        isTemp
-                          ? 'cursor-default opacity-60'
-                          : 'touch-none cursor-grab hover:border-[#FACC15]/50 hover:bg-[#1D2024] active:cursor-grabbing'
-                      } ${isDragged ? 'border-dashed opacity-35' : ''}`}
-                    >
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="inline-flex min-w-0 items-center gap-1.5 text-[10px] font-medium text-[#9CA3AF]">
-                            <GripVertical className="h-3 w-3 shrink-0 text-[#6B7280] transition-colors group-hover/unsched:text-[#FACC15]" />
-                            <span
-                              className="h-1.5 w-1.5 shrink-0 rounded-full"
-                              style={{ backgroundColor: group.color }}
-                            />
-                            <span className="truncate">{group.name}</span>
-                          </span>
+                      job={job}
+                      group={group}
+                      board={board}
+                      onOpenJobDetails={onOpenJobDetails}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
 
-                          <span className="inline-flex shrink-0 items-center gap-1 rounded border border-[#26292E] bg-[#0E1012] px-1.5 py-0.5 text-[10px] font-medium text-[#9CA3AF] transition-colors group-hover/unsched:border-[#FACC15]/50 group-hover/unsched:text-[#FACC15]">
-                            <CalendarPlus className="h-3 w-3" />
-                            Agendar
-                          </span>
-                        </div>
-
-                        <p className="line-clamp-2 text-xs font-medium text-[#F3F4F6] group-hover/unsched:text-white">
-                          {job.title}
-                        </p>
-                      </div>
-
-                      <div className="flex items-center justify-between gap-2 border-t border-[#26292E]/70 pt-2">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span
-                            style={{
-                              backgroundColor: `${statusMeta.color}1E`,
-                              borderColor: `${statusMeta.color}55`,
-                              color: statusMeta.color,
-                            }}
-                            className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold"
-                          >
-                            {statusMeta.label}
-                          </span>
-
-                          <span
-                            style={{
-                              backgroundColor: `${priorityMeta.color}18`,
-                              borderColor: `${priorityMeta.color}4D`,
-                              color: priorityMeta.color,
-                            }}
-                            className="inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold"
-                          >
-                            {priorityMeta.label}
-                          </span>
-                        </div>
-
-                        <AssigneeAvatarGroup
-                          assignees={job.assignees}
-                          size="xs"
-                          showEmpty
-                          ringClassName="ring-2 ring-[#16181A]"
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+        {/* Tooltip & Resize HUD */}
+        {hoveredBlock && !isAnyDragActive && (
+          <FloatBlockTooltip hovered={hoveredBlock} board={board} />
         )}
-      </section>
+        {resizeSession?.activated && resizePreview && (
+          <FloatResizeHud
+            session={resizeSession}
+            previewStartKey={resizePreview.startKey}
+            previewEndKey={resizePreview.endKey}
+          />
+        )}
+      </div>
 
-      {hoveredBar && !isActivatedDrag && <TimelineBarTooltip hovered={hoveredBar} board={board} />}
-      {dragSession?.activated && (
-        <TimelineDragFloatingHud drag={dragSession} preview={activePreview} />
-      )}
-    </div>
+      {/* @dnd-kit DragOverlay */}
+      <DragOverlay dropAnimation={null}>
+        {activeDrag ? (
+          <FloatDragOverlayCard activeDrag={activeDrag} dropPreview={dropPreview} board={board} />
+        ) : null}
+      </DragOverlay>
+    </DndContext>
   );
 }

@@ -7,7 +7,7 @@ interface UserAvatarProps {
   id: string;
   name: string;
   avatarUrl: string | null;
-  size?: 'xs' | 'sm' | 'md' | undefined;
+  size?: 'xs' | 'sm' | 'md' | 'lg' | undefined;
   className?: string | undefined;
 }
 
@@ -19,7 +19,9 @@ export function UserAvatar({ id, name, avatarUrl, size = 'sm', className = '' }:
       ? 'h-5 w-5 text-[9px]'
       : size === 'md'
         ? 'h-7 w-7 text-[11px]'
-        : 'h-6 w-6 text-[10px]';
+        : size === 'lg'
+          ? 'h-9 w-9 text-xs'
+          : 'h-6 w-6 text-[10px]';
 
   if (avatarUrl && !imgFailed) {
     return (
