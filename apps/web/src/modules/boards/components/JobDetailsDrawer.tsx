@@ -10,7 +10,12 @@ import { FileText, Loader2, MessageSquare, RotateCcw, Save, Send, Trash2, X } fr
 import { useEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from 'react';
 import { useAuth } from '../../../features/auth';
 import { ApiError } from '../../../lib/api';
-import { formatAbsoluteDateTime, formatRelativeDateTime, isJobStatusDone } from '../board.utils';
+import {
+  extractDateKey,
+  formatAbsoluteDateTime,
+  formatRelativeDateTime,
+  isJobStatusDone,
+} from '../board.utils';
 import { createJobUpdate, deleteJobUpdate, listJobUpdates } from '../boards.api';
 import { AssigneeCell } from './AssigneeCell';
 import { CustomColumnCell } from './CustomColumnCell';
@@ -349,6 +354,11 @@ export function JobDetailsDrawer({
     }
   }
 
+  const startDateKey = extractDateKey(jobForRender.startDate);
+  const dueDateKey = extractDateKey(jobForRender.dueDate);
+  const hasInvertedDates =
+    startDateKey !== null && dueDateKey !== null && startDateKey > dueDateKey;
+
   const isExpandedUI = isComposerExpanded || draftUpdate.trim().length > 0;
 
   return (
@@ -448,7 +458,7 @@ export function JobDetailsDrawer({
             )}
           </div>
 
-          {/* Compact Metadata Grid (Status, Prioridade, Responsável, Prazo) */}
+          {/* Compact Metadata Grid (Status, Prioridade, Início, Prazo, Responsável) */}
           <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-[#26292E] bg-[#121417] p-3">
             <div className="space-y-1">
               <span className="block px-0.5 text-[10px] font-semibold tracking-[0.06em] text-[#6B7280] uppercase">
@@ -486,16 +496,14 @@ export function JobDetailsDrawer({
 
             <div className="space-y-1">
               <span className="block px-0.5 text-[10px] font-semibold tracking-[0.06em] text-[#6B7280] uppercase">
-                Responsável
+                Início
               </span>
-              <AssigneeCell
-                value={jobForRender.assignee}
-                users={users}
-                onChange={(user) => {
-                  onUpdateJob(jobForRender.id, {
-                    assigneeId: user ? user.id : null,
-                    assignee: user,
-                  });
+              <DueDateCell
+                value={jobForRender.startDate}
+                isCompleted={isJobStatusDone(jobForRender.status, labels)}
+                mode="start"
+                onChange={(nextStartDate) => {
+                  onUpdateJob(jobForRender.id, { startDate: nextStartDate });
                 }}
               />
             </div>
@@ -512,6 +520,28 @@ export function JobDetailsDrawer({
                 }}
               />
             </div>
+
+            <div className="col-span-2 space-y-1">
+              <span className="block px-0.5 text-[10px] font-semibold tracking-[0.06em] text-[#6B7280] uppercase">
+                Responsável
+              </span>
+              <AssigneeCell
+                value={jobForRender.assignee}
+                users={users}
+                onChange={(user) => {
+                  onUpdateJob(jobForRender.id, {
+                    assigneeId: user ? user.id : null,
+                    assignee: user,
+                  });
+                }}
+              />
+            </div>
+
+            {hasInvertedDates && (
+              <p className="col-span-2 px-0.5 text-[11px] font-medium text-[#FCD34D]">
+                A data de início está posterior ao prazo definido.
+              </p>
+            )}
           </div>
 
           {/* Drawer Tabs */}

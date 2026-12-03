@@ -10,6 +10,8 @@ interface PriorityCellProps extends LabelManagementHandlers {
   labels?: ReadonlyArray<BoardLabelItem> | undefined;
   canManageLabels?: boolean | undefined;
   onChange: (nextPriority: JobPriority) => void;
+  compact?: boolean;
+  fullWidth?: boolean;
 }
 
 export function PriorityCell({
@@ -17,6 +19,8 @@ export function PriorityCell({
   labels,
   canManageLabels = false,
   onChange,
+  compact = false,
+  fullWidth = true,
   onCreateLabel,
   onUpdateLabel,
   onDeleteLabel,
@@ -40,10 +44,12 @@ export function PriorityCell({
           borderColor: `${meta.color}55`,
           color: meta.color,
         }}
-        className="inline-flex h-7 w-full items-center justify-center gap-1.5 rounded-full border px-2.5 text-[11px] font-semibold transition-all hover:brightness-115 focus:ring-2 focus:ring-[#FACC15]/70 focus:outline-hidden"
+        className={`inline-flex items-center justify-center rounded-full border font-semibold transition-all hover:brightness-115 focus:ring-2 focus:ring-[#FACC15]/70 focus:outline-hidden ${
+          fullWidth ? 'w-full' : ''
+        } ${compact ? 'h-6 gap-1 px-2 text-[10px]' : 'h-7 gap-1.5 px-2.5 text-[11px]'}`}
         title={`Prioridade: ${meta.label}`}
       >
-        <Flag className="h-3 w-3 shrink-0" />
+        <Flag className={compact ? 'h-2.5 w-2.5 shrink-0' : 'h-3 w-3 shrink-0'} />
         <span className="truncate">{meta.label}</span>
       </button>
 

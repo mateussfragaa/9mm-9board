@@ -37,6 +37,7 @@ export interface JobUpdatePatch {
   priority?: JobPriority;
   assigneeId?: string | null;
   assignee?: BoardUserSummary | null;
+  startDate?: string | null;
   dueDate?: string | null;
   groupId?: string;
   position?: number;
@@ -48,6 +49,7 @@ export interface StepUpdatePatch {
   status?: StepStatus;
   assigneeId?: string | null;
   assignee?: BoardUserSummary | null;
+  startDate?: string | null;
   dueDate?: string | null;
 }
 

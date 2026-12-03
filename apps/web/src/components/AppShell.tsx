@@ -415,7 +415,7 @@ export function AppShell({
           </div>
 
           <div className="flex items-center gap-2">
-            {!isSettingsActive && !isMyWorkActive && (
+            {!isSettingsActive && !isMyWorkActive && activeBoardId !== null && (
               <>
                 <nav
                   aria-label="Modos de visualização"
@@ -513,6 +513,33 @@ export function AppShell({
             )}
           </div>
         </header>
+
+        {!isSettingsActive && !isMyWorkActive && activeBoardId !== null && (
+          <nav
+            aria-label="Modos de visualização mobile"
+            className="flex items-center gap-1.5 overflow-x-auto border-b border-[#26292E] bg-[#16181A]/90 px-4 py-2 md:hidden"
+          >
+            {BOARD_VIEWS.map((view) => {
+              const isActive = activeView === view;
+              return (
+                <button
+                  key={view}
+                  type="button"
+                  onClick={() => {
+                    onChangeView(view);
+                  }}
+                  className={
+                    isActive
+                      ? 'shrink-0 rounded-md bg-[#FACC15] px-3 py-1.5 text-xs font-semibold text-[#0E1012] transition-colors'
+                      : 'shrink-0 rounded-md border border-[#26292E] bg-[#0E1012] px-3 py-1.5 text-xs font-medium text-[#9CA3AF] transition-colors hover:border-[#3A3F47] hover:text-[#F3F4F6]'
+                  }
+                >
+                  {view}
+                </button>
+              );
+            })}
+          </nav>
+        )}
 
         <main className="min-w-0 flex-1 p-4 sm:p-6">{children}</main>
       </div>
