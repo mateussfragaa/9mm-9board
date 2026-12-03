@@ -34,7 +34,12 @@ function parseLocationRoute(): AppRoute {
 }
 
 function buildBoardUrl(boardId: string, viewKey: BoardViewKey): string {
-  const safeView = viewKey === 'kanban' || viewKey === 'dashboard' ? viewKey : 'table';
+  const safeView =
+    viewKey === 'kanban' || viewKey === 'dashboard'
+      ? viewKey
+      : viewKey === 'float'
+        ? 'timeline'
+        : 'table';
   return `/boards/${encodeURIComponent(boardId)}?view=${safeView}`;
 }
 
@@ -88,7 +93,6 @@ function AppContent() {
   const [boardView, setBoardView] = useState<BoardViewKey>(() =>
     typeof window !== 'undefined' ? parseBoardViewFromSearch(window.location.search) : 'table',
   );
-  const [shellPlaceholderView, setShellPlaceholderView] = useState<'Float' | null>(null);
 
   const [boards, setBoards] = useState<BoardSummary[]>([]);
   const [isLoadingBoards, setIsLoadingBoards] = useState(false);
@@ -116,7 +120,6 @@ function AppContent() {
     function handlePopState() {
       setRoute(parseLocationRoute());
       setBoardView(parseBoardViewFromSearch(window.location.search));
-      setShellPlaceholderView(null);
     }
     window.addEventListener('popstate', handlePopState);
     window.addEventListener('hashchange', handlePopState);
@@ -195,11 +198,6 @@ function AppContent() {
 
   const handleChangeBoardView = useCallback(
     (nextViewKey: BoardViewKey) => {
-      if (nextViewKey === 'float') {
-        setShellPlaceholderView('Float');
-        return;
-      }
-      setShellPlaceholderView(null);
       setBoardView(nextViewKey);
       if (route.view === 'board' && route.boardId && typeof window !== 'undefined') {
         window.history.pushState(null, '', buildBoardUrl(route.boardId, nextViewKey));
@@ -216,29 +214,27 @@ function AppContent() {
   );
 
   function handleSelectBoard(boardId: string) {
-    setShellPlaceholderView(null);
     const nextView: BoardViewKey =
-      boardView === 'kanban' || boardView === 'dashboard' ? boardView : 'table';
+      boardView === 'kanban' || boardView === 'dashboard' || boardView === 'float'
+        ? boardView
+        : 'table';
     setBoardView(nextView);
     navigateTo(buildBoardUrl(boardId, nextView), { view: 'board', boardId });
   }
 
   function handleBoardCreated(newBoard: BoardSummary) {
     setBoards((prev) => [...prev, newBoard]);
-    setShellPlaceholderView(null);
     setBoardView('table');
     navigateTo(buildBoardUrl(newBoard.id, 'table'), { view: 'board', boardId: newBoard.id });
   }
 
   function handleNavigateAdmin() {
     if (isAdmin) {
-      setShellPlaceholderView(null);
       navigateTo('/admin', { view: 'admin' });
     }
   }
 
   function handleBackToBoard() {
-    setShellPlaceholderView(null);
     const targetId = boards[0]?.id ?? null;
     navigateTo(targetId ? buildBoardUrl(targetId, boardView) : '/', {
       view: 'board',
@@ -251,7 +247,6 @@ function AppContent() {
       setIsCreateBoardOpen(true);
       return;
     }
-    setShellPlaceholderView(null);
     if (route.view !== 'board' || !route.boardId) {
       const firstId = boards[0]?.id;
       if (firstId) {
@@ -271,7 +266,7 @@ function AppContent() {
 
   const isSettingsActive = route.view === 'admin' && isAdmin;
   const activeBoardId = route.view === 'board' ? route.boardId : null;
-  const activeShellView: BoardView = shellPlaceholderView ?? boardViewKeyToShellView(boardView);
+  const activeShellView: BoardView = boardViewKeyToShellView(boardView);
 
   return (
     <>
@@ -303,28 +298,6 @@ function AppContent() {
               setIsCreateBoardOpen(true);
             }}
           />
-        ) : shellPlaceholderView !== null ? (
-          <div className="mx-auto mt-14 max-w-md rounded-2xl border border-[#26292E] bg-[#16181A] p-7 text-center">
-            <p className="text-[10px] font-semibold tracking-[0.08em] text-[#FACC15] uppercase">
-              MÓDULO 4 · EM BREVE
-            </p>
-            <h2 className="mt-1 text-base font-semibold text-[#F3F4F6]">
-              Visualização {shellPlaceholderView}
-            </h2>
-            <p className="mt-1.5 text-xs text-[#9CA3AF]">
-              Esta visualização será habilitada nas próximas etapas. Utilize Tabela Principal ou
-              Kanban para gerenciar o board completo.
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                setShellPlaceholderView(null);
-              }}
-              className="mt-5 rounded-lg bg-[#FACC15] px-4 py-2 text-xs font-semibold text-[#0E1012] hover:bg-[#EAB308]"
-            >
-              Voltar ao Board
-            </button>
-          </div>
         ) : (
           <BoardPage
             boardId={activeBoardId}

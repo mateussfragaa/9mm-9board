@@ -392,6 +392,7 @@ export function parseBoardViewFromSearch(search: string): BoardViewKey {
   const raw = params.get('view');
   if (raw === 'kanban') return 'kanban';
   if (raw === 'dashboard') return 'dashboard';
+  if (raw === 'timeline' || raw === 'float') return 'float';
   if (raw === 'table') return 'table';
   return 'table';
 }
@@ -781,5 +782,520 @@ export function buildBoardDashboardData(
     workloadRows,
     maxWorkloadTotal,
     criticalJobs,
+  };
+}
+
+// --- Timeline / Float Utilities ---
+
+export type TimelineZoom = '2weeks' | 'month';
+export type TimelineGroupBy = 'assignee' | 'group';
+export type TimelineBarDateMode = 'range' | 'due-only' | 'start-only';
+
+export interface TimelineDay {
+  dateKey: string;
+  dayNumber: string;
+  weekdayShort: string;
+  weekdayInitial: string;
+  monthShort: string;
+  isFirstOfMonth: boolean;
+  isWeekend: boolean;
+  isToday: boolean;
+}
+
+export interface TimelineBarItem {
+  job: JobItem;
+  group: KanbanGroupInfo;
+  startIndex: number;
+  endIndex: number;
+  laneIndex: number;
+  clippedLeft: boolean;
+  clippedRight: boolean;
+  rangeStartKey: string;
+  rangeEndKey: string;
+  dateMode: TimelineBarDateMode;
+  isOverdue: boolean;
+}
+
+export interface TimelineRow {
+  key: string;
+  kind: 'user' | 'unassigned' | 'group';
+  label: string;
+  color: string;
+  user: BoardUserSummary | null;
+  bars: TimelineBarItem[];
+  laneCount: number;
+  jobsInPeriodCount: number;
+  totalScheduledCount: number;
+}
+
+export interface TimelineUnscheduledItem {
+  job: JobItem;
+  group: KanbanGroupInfo;
+}
+
+export interface BoardTimelineData {
+  days: TimelineDay[];
+  periodLabel: string;
+  windowStartKey: string;
+  windowEndKey: string;
+  todayIndex: number | null;
+  rows: TimelineRow[];
+  unscheduledJobs: TimelineUnscheduledItem[];
+  totalFilteredJobs: number;
+  totalScheduledJobs: number;
+  visibleScheduledJobs: number;
+  nearestScheduledDateKey: string | null;
+}
+
+const WEEKDAY_SHORT_PT = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'] as const;
+const WEEKDAY_INITIAL_PT = ['D', 'S', 'T', 'Q', 'Q', 'S', 'S'] as const;
+const MONTH_SHORT_PT = [
+  'jan',
+  'fev',
+  'mar',
+  'abr',
+  'mai',
+  'jun',
+  'jul',
+  'ago',
+  'set',
+  'out',
+  'nov',
+  'dez',
+] as const;
+const MONTH_LONG_PT = [
+  'Janeiro',
+  'Fevereiro',
+  'Março',
+  'Abril',
+  'Maio',
+  'Junho',
+  'Julho',
+  'Agosto',
+  'Setembro',
+  'Outubro',
+  'Novembro',
+  'Dezembro',
+] as const;
+
+function parseDateKeyParts(dateKey: string): { year: number; month: number; day: number } | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!year || !month || !day) return null;
+  return { year, month, day };
+}
+
+function localDateToDateKey(date: Date): string {
+  const year = String(date.getFullYear());
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function shiftDateKey(dateKey: string, deltaDays: number): string {
+  const parts = parseDateKeyParts(dateKey);
+  if (!parts) return dateKey;
+  const d = new Date(parts.year, parts.month - 1, parts.day + deltaDays, 12, 0, 0);
+  return localDateToDateKey(d);
+}
+
+export function shiftMonthDateKey(dateKey: string, deltaMonths: number): string {
+  const parts = parseDateKeyParts(dateKey);
+  if (!parts) return dateKey;
+  const d = new Date(parts.year, parts.month - 1 + deltaMonths, 1, 12, 0, 0);
+  return localDateToDateKey(d);
+}
+
+export function getWeekStartDateKey(dateKey: string): string {
+  const parts = parseDateKeyParts(dateKey);
+  if (!parts) return dateKey;
+  const d = new Date(parts.year, parts.month - 1, parts.day, 12, 0, 0);
+  const dow = d.getDay(); // 0=Sun, 1=Mon...
+  const offsetToMonday = dow === 0 ? -6 : 1 - dow;
+  d.setDate(d.getDate() + offsetToMonday);
+  return localDateToDateKey(d);
+}
+
+export function getMonthStartDateKey(dateKey: string): string {
+  const parts = parseDateKeyParts(dateKey);
+  if (!parts) return dateKey;
+  return `${String(parts.year)}-${String(parts.month).padStart(2, '0')}-01`;
+}
+
+export function diffDateKeys(startKey: string, endKey: string): number {
+  const start = parseDateKeyParts(startKey);
+  const end = parseDateKeyParts(endKey);
+  if (!start || !end) return 0;
+  const startUtc = Date.UTC(start.year, start.month - 1, start.day);
+  const endUtc = Date.UTC(end.year, end.month - 1, end.day);
+  return Math.round((endUtc - startUtc) / 86_400_000);
+}
+
+export function formatDateKeyFull(dateKey: string): string {
+  const parts = parseDateKeyParts(dateKey);
+  if (!parts) return '';
+  return `${String(parts.day).padStart(2, '0')}/${String(parts.month).padStart(2, '0')}/${String(parts.year)}`;
+}
+
+export function formatDateKeyShort(dateKey: string): string {
+  const parts = parseDateKeyParts(dateKey);
+  if (!parts) return '';
+  return `${String(parts.day).padStart(2, '0')}/${String(parts.month).padStart(2, '0')}`;
+}
+
+function buildTimelineWindowDays(
+  anchorDateKey: string,
+  zoom: TimelineZoom,
+  todayKey: string,
+): { days: TimelineDay[]; periodLabel: string } {
+  let windowStartKey: string;
+  let dayCount: number;
+
+  if (zoom === 'month') {
+    const parts = parseDateKeyParts(anchorDateKey) ?? parseDateKeyParts(todayKey);
+    const year = parts?.year ?? new Date().getFullYear();
+    const month = parts?.month ?? new Date().getMonth() + 1;
+    windowStartKey = `${String(year)}-${String(month).padStart(2, '0')}-01`;
+    dayCount = new Date(year, month, 0, 12, 0, 0).getDate();
+  } else {
+    windowStartKey = getWeekStartDateKey(anchorDateKey);
+    dayCount = 14;
+  }
+
+  const startParts = parseDateKeyParts(windowStartKey);
+  const startYear = startParts?.year ?? new Date().getFullYear();
+  const startMonth = startParts?.month ?? new Date().getMonth() + 1;
+  const startDay = startParts?.day ?? 1;
+
+  const days: TimelineDay[] = [];
+  for (let i = 0; i < dayCount; i += 1) {
+    const date = new Date(startYear, startMonth - 1, startDay + i, 12, 0, 0);
+    const dateKey = localDateToDateKey(date);
+    const dow = date.getDay();
+    const monthIdx = date.getMonth();
+    const dayNum = date.getDate();
+
+    days.push({
+      dateKey,
+      dayNumber: String(dayNum).padStart(2, '0'),
+      weekdayShort: WEEKDAY_SHORT_PT[dow] ?? '',
+      weekdayInitial: WEEKDAY_INITIAL_PT[dow] ?? '',
+      monthShort: MONTH_SHORT_PT[monthIdx] ?? '',
+      isFirstOfMonth: dayNum === 1,
+      isWeekend: dow === 0 || dow === 6,
+      isToday: dateKey === todayKey,
+    });
+  }
+
+  let periodLabel = '';
+  const firstDay = days[0];
+  const lastDay = days[days.length - 1];
+  if (firstDay && lastDay) {
+    const firstParts = parseDateKeyParts(firstDay.dateKey);
+    const lastParts = parseDateKeyParts(lastDay.dateKey);
+    if (zoom === 'month' && firstParts) {
+      const monthName = MONTH_LONG_PT[firstParts.month - 1] ?? '';
+      periodLabel = `${monthName} ${String(firstParts.year)}`;
+    } else if (firstParts && lastParts) {
+      if (firstParts.year === lastParts.year && firstParts.month === lastParts.month) {
+        periodLabel = `${firstDay.dayNumber} – ${lastDay.dayNumber} ${lastDay.monthShort} ${String(lastParts.year)}`;
+      } else if (firstParts.year === lastParts.year) {
+        periodLabel = `${firstDay.dayNumber} ${firstDay.monthShort} – ${lastDay.dayNumber} ${lastDay.monthShort} ${String(lastParts.year)}`;
+      } else {
+        periodLabel = `${firstDay.dayNumber} ${firstDay.monthShort} ${String(firstParts.year)} – ${lastDay.dayNumber} ${lastDay.monthShort} ${String(lastParts.year)}`;
+      }
+    }
+  }
+
+  return { days, periodLabel };
+}
+
+function packBarsIntoLanes(bars: ReadonlyArray<Omit<TimelineBarItem, 'laneIndex'>>): {
+  packed: TimelineBarItem[];
+  laneCount: number;
+} {
+  if (bars.length === 0) {
+    return { packed: [], laneCount: 1 };
+  }
+
+  const sorted = [...bars].sort(
+    (a, b) =>
+      a.startIndex - b.startIndex ||
+      b.endIndex - b.startIndex - (a.endIndex - a.startIndex) ||
+      a.job.position - b.job.position ||
+      a.job.createdAt.localeCompare(b.job.createdAt),
+  );
+
+  const laneLastEnd: number[] = [];
+  const packed: TimelineBarItem[] = [];
+
+  for (const bar of sorted) {
+    let assignedLane = -1;
+    for (let i = 0; i < laneLastEnd.length; i += 1) {
+      const end = laneLastEnd[i];
+      if (end !== undefined && end < bar.startIndex) {
+        assignedLane = i;
+        laneLastEnd[i] = bar.endIndex;
+        break;
+      }
+    }
+    if (assignedLane === -1) {
+      assignedLane = laneLastEnd.length;
+      laneLastEnd.push(bar.endIndex);
+    }
+    packed.push({ ...bar, laneIndex: assignedLane });
+  }
+
+  return {
+    packed,
+    laneCount: Math.max(1, laneLastEnd.length),
+  };
+}
+
+interface ScheduledJobEntry {
+  job: JobItem;
+  group: KanbanGroupInfo;
+  rangeStartKey: string;
+  rangeEndKey: string;
+  dateMode: TimelineBarDateMode;
+  isOverdue: boolean;
+  visibleBar: Omit<TimelineBarItem, 'laneIndex'> | null;
+}
+
+export function buildBoardTimelineData(
+  board: BoardDetail,
+  users: ReadonlyArray<BoardUserSummary>,
+  filters: BoardFiltersState,
+  options: {
+    anchorDateKey: string;
+    zoom: TimelineZoom;
+    groupBy: TimelineGroupBy;
+  },
+): BoardTimelineData {
+  const todayKey = getTodayDateKey();
+  const { days, periodLabel } = buildTimelineWindowDays(
+    options.anchorDateKey,
+    options.zoom,
+    todayKey,
+  );
+  const windowStartKey = days[0]?.dateKey ?? todayKey;
+  const windowEndKey = days[days.length - 1]?.dateKey ?? todayKey;
+  const todayIdxRaw = days.findIndex((d) => d.isToday);
+  const todayIndex = todayIdxRaw >= 0 ? todayIdxRaw : null;
+
+  const scheduledEntries: ScheduledJobEntry[] = [];
+  const unscheduledJobs: TimelineUnscheduledItem[] = [];
+  let totalFilteredJobs = 0;
+  let visibleScheduledJobs = 0;
+  let nearestScheduledDateKey: string | null = null;
+  let nearestDistance = Number.POSITIVE_INFINITY;
+
+  for (const group of board.groups) {
+    const groupInfo: KanbanGroupInfo = {
+      id: group.id,
+      name: group.name,
+      color: group.color,
+    };
+
+    for (const job of group.jobs) {
+      if (!matchesJobFilters(job, filters)) continue;
+      totalFilteredJobs += 1;
+
+      const startKey = extractDateKey(job.startDate);
+      const dueKey = extractDateKey(job.dueDate);
+
+      let rangeStartKey: string;
+      let rangeEndKey: string;
+      let dateMode: TimelineBarDateMode;
+
+      if (startKey && dueKey) {
+        rangeStartKey = startKey <= dueKey ? startKey : dueKey;
+        rangeEndKey = dueKey >= startKey ? dueKey : startKey;
+        dateMode = 'range';
+      } else if (dueKey) {
+        rangeStartKey = dueKey;
+        rangeEndKey = dueKey;
+        dateMode = 'due-only';
+      } else if (startKey) {
+        rangeStartKey = startKey;
+        rangeEndKey = startKey;
+        dateMode = 'start-only';
+      } else {
+        unscheduledJobs.push({ job, group: groupInfo });
+        continue;
+      }
+
+      const isOverdue = job.status !== 'DONE' && dueKey !== null && dueKey < todayKey;
+      const dist = Math.abs(diffDateKeys(windowStartKey, rangeStartKey));
+      if (dist < nearestDistance) {
+        nearestDistance = dist;
+        nearestScheduledDateKey = rangeStartKey;
+      }
+
+      let visibleBar: Omit<TimelineBarItem, 'laneIndex'> | null = null;
+      if (rangeEndKey >= windowStartKey && rangeStartKey <= windowEndKey) {
+        const clippedLeft = rangeStartKey < windowStartKey;
+        const clippedRight = rangeEndKey > windowEndKey;
+        const startIndex = Math.max(0, diffDateKeys(windowStartKey, rangeStartKey));
+        const endIndex = Math.min(days.length - 1, diffDateKeys(windowStartKey, rangeEndKey));
+
+        visibleBar = {
+          job,
+          group: groupInfo,
+          startIndex,
+          endIndex,
+          clippedLeft,
+          clippedRight,
+          rangeStartKey,
+          rangeEndKey,
+          dateMode,
+          isOverdue,
+        };
+        visibleScheduledJobs += 1;
+      }
+
+      scheduledEntries.push({
+        job,
+        group: groupInfo,
+        rangeStartKey,
+        rangeEndKey,
+        dateMode,
+        isOverdue,
+        visibleBar,
+      });
+    }
+  }
+
+  const filtersActive = hasActiveFilters(filters);
+  const rows: TimelineRow[] = [];
+
+  if (options.groupBy === 'group') {
+    for (const group of board.groups) {
+      const entries = scheduledEntries.filter((entry) => entry.group.id === group.id);
+      if (filtersActive && entries.length === 0) continue;
+
+      const rawBars = entries
+        .map((e) => e.visibleBar)
+        .filter((b): b is Omit<TimelineBarItem, 'laneIndex'> => b !== null);
+      const { packed, laneCount } = packBarsIntoLanes(rawBars);
+
+      rows.push({
+        key: `group:${group.id}`,
+        kind: 'group',
+        label: group.name,
+        color: group.color,
+        user: null,
+        bars: packed,
+        laneCount,
+        jobsInPeriodCount: packed.length,
+        totalScheduledCount: entries.length,
+      });
+    }
+  } else {
+    // groupBy === 'assignee'
+    const userMap = new Map<string, BoardUserSummary>();
+    for (const u of users) {
+      userMap.set(u.id, u);
+    }
+    for (const entry of scheduledEntries) {
+      if (entry.job.assignee && !userMap.has(entry.job.assignee.id)) {
+        userMap.set(entry.job.assignee.id, entry.job.assignee);
+      }
+    }
+
+    const entriesByUserId = new Map<string, ScheduledJobEntry[]>();
+    const unassignedEntries: ScheduledJobEntry[] = [];
+
+    for (const entry of scheduledEntries) {
+      if (entry.job.assigneeId) {
+        const list = entriesByUserId.get(entry.job.assigneeId);
+        if (list) {
+          list.push(entry);
+        } else {
+          entriesByUserId.set(entry.job.assigneeId, [entry]);
+        }
+      } else {
+        unassignedEntries.push(entry);
+      }
+    }
+
+    const sortedUsers = Array.from(userMap.values()).sort((a, b) =>
+      a.name.localeCompare(b.name, 'pt-BR'),
+    );
+
+    const specificAssigneeId =
+      filters.assigneeId !== 'ALL' && filters.assigneeId !== 'UNASSIGNED'
+        ? filters.assigneeId
+        : null;
+
+    if (filters.assigneeId !== 'UNASSIGNED') {
+      for (const user of sortedUsers) {
+        if (specificAssigneeId && user.id !== specificAssigneeId) continue;
+        const entries = entriesByUserId.get(user.id) ?? [];
+        if (filtersActive && !specificAssigneeId && entries.length === 0) continue;
+
+        const rawBars = entries
+          .map((e) => e.visibleBar)
+          .filter((b): b is Omit<TimelineBarItem, 'laneIndex'> => b !== null);
+        const { packed, laneCount } = packBarsIntoLanes(rawBars);
+
+        rows.push({
+          key: `user:${user.id}`,
+          kind: 'user',
+          label: user.name,
+          color: getAvatarAccentColor(user.id),
+          user,
+          bars: packed,
+          laneCount,
+          jobsInPeriodCount: packed.length,
+          totalScheduledCount: entries.length,
+        });
+      }
+    }
+
+    const hasUnassignedScheduled = unassignedEntries.length > 0;
+    const hasUnassignedInBoard = board.groups.some((g) =>
+      g.jobs.some((j) => j.assigneeId === null && matchesJobFilters(j, filters)),
+    );
+
+    if (
+      filters.assigneeId === 'UNASSIGNED' ||
+      (filters.assigneeId === 'ALL' &&
+        (hasUnassignedScheduled || (!filtersActive && hasUnassignedInBoard)))
+    ) {
+      const rawBars = unassignedEntries
+        .map((e) => e.visibleBar)
+        .filter((b): b is Omit<TimelineBarItem, 'laneIndex'> => b !== null);
+      const { packed, laneCount } = packBarsIntoLanes(rawBars);
+
+      rows.push({
+        key: 'user:unassigned',
+        kind: 'unassigned',
+        label: 'Sem responsável',
+        color: '#64748B',
+        user: null,
+        bars: packed,
+        laneCount,
+        jobsInPeriodCount: packed.length,
+        totalScheduledCount: unassignedEntries.length,
+      });
+    }
+  }
+
+  return {
+    days,
+    periodLabel,
+    windowStartKey,
+    windowEndKey,
+    todayIndex,
+    rows,
+    unscheduledJobs,
+    totalFilteredJobs,
+    totalScheduledJobs: scheduledEntries.length,
+    visibleScheduledJobs,
+    nearestScheduledDateKey,
   };
 }

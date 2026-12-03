@@ -57,6 +57,7 @@ import { BoardDashboardView } from './components/BoardDashboardView';
 import { BoardGroupSection } from './components/BoardGroupSection';
 import { BoardHeader } from './components/BoardHeader';
 import { BoardKanbanView, type KanbanMoveCommitPayload } from './components/BoardKanbanView';
+import { BoardTimelineView } from './components/BoardTimelineView';
 import { BulkActionsBar } from './components/BulkActionsBar';
 import { JobDetailsDrawer } from './components/JobDetailsDrawer';
 import { JobDragOverlay, type JobUpdatePatch, type StepUpdatePatch } from './components/JobRow';
@@ -644,6 +645,7 @@ export function BoardPage({
                   ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
                   ...(patch.assigneeId !== undefined ? { assigneeId: patch.assigneeId } : {}),
                   ...(patch.assignee !== undefined ? { assignee: patch.assignee } : {}),
+                  ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
                   ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
                   ...(patch.groupId !== undefined ? { groupId: patch.groupId } : {}),
                   ...(patch.position !== undefined ? { position: patch.position } : {}),
@@ -660,6 +662,7 @@ export function BoardPage({
       ...(patch.status !== undefined ? { status: patch.status } : {}),
       ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
       ...(patch.assigneeId !== undefined ? { assigneeId: patch.assigneeId } : {}),
+      ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
       ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
       ...(patch.groupId !== undefined ? { groupId: patch.groupId } : {}),
       ...(patch.position !== undefined ? { position: patch.position } : {}),
@@ -1393,6 +1396,16 @@ export function BoardPage({
           onOpenJobDetails={handleOpenJobDetails}
           onPreviewBoardUpdate={setBoard}
           onCommitKanbanMove={handleCommitKanbanMove}
+        />
+      ) : activeView === 'float' ? (
+        <BoardTimelineView
+          board={board}
+          users={users}
+          filters={filters}
+          onClearFilters={() => {
+            setFilters(INITIAL_BOARD_FILTERS);
+          }}
+          onOpenJobDetails={handleOpenJobDetails}
         />
       ) : sections.length === 0 && filtersActive ? (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-[#26292E] bg-[#16181A]/60 px-6 py-14 text-center">

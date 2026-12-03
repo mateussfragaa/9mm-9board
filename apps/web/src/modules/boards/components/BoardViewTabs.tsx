@@ -32,8 +32,7 @@ const BOARD_VIEW_TABS: ReadonlyArray<BoardViewTabConfig> = [
     key: 'float',
     label: 'Timeline / Float',
     icon: CalendarRange,
-    enabled: false,
-    comingSoonLabel: 'Em breve',
+    enabled: true,
   },
 ];
 
