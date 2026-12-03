@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { z } from 'zod';
 
 const optionalNonEmptyString = z.preprocess(
@@ -55,5 +57,9 @@ const EnvSchema = z
 export type Env = z.infer<typeof EnvSchema>;
 
 export function loadEnv(): Env {
+  const rootEnvPath = resolve(import.meta.dirname, '../../../../.env');
+  if (existsSync(rootEnvPath)) {
+    process.loadEnvFile(rootEnvPath);
+  }
   return EnvSchema.parse(process.env);
 }

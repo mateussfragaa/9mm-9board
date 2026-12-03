@@ -22,6 +22,42 @@ enum GroupMemberRole {
   @@map("group_member_role")
 }
 
+enum BoardType {
+  GENERAL
+  CLIENT
+  SECTOR
+
+  @@map("board_type")
+}
+
+enum JobStatus {
+  BACKLOG
+  IN_PROGRESS
+  IN_REVIEW
+  WAITING_CLIENT
+  DONE
+  BLOCKED
+
+  @@map("job_status")
+}
+
+enum JobPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+
+  @@map("job_priority")
+}
+
+enum StepStatus {
+  TODO
+  IN_PROGRESS
+  DONE
+
+  @@map("step_status")
+}
+
 model User {
   id          String    @id @default(cuid())
   email       String    @unique
@@ -34,10 +70,15 @@ model User {
   createdAt   DateTime  @default(now()) @map("created_at")
   updatedAt   DateTime  @updatedAt @map("updated_at")
 
-  groupMemberships GroupMember[]
-  sessions         Session[]
-  auditLogs        AuditLog[]         @relation("AuditActor")
-  updatedSettings  WorkspaceSetting[] @relation("SettingUpdatedBy")
+  groupMemberships  GroupMember[]
+  sessions          Session[]
+  auditLogs         AuditLog[]         @relation("AuditActor")
+  updatedSettings   WorkspaceSetting[] @relation("SettingUpdatedBy")
+  createdBoards     Board[]            @relation("BoardCreatedBy")
+  assignedJobs      Job[]              @relation("JobAssignee")
+  createdJobs       Job[]              @relation("JobCreatedBy")
+  assignedJobSteps  JobStep[]          @relation("JobStepAssignee")
+  jobUpdates        JobUpdate[]        @relation("JobUpdateAuthor")
 
   @@index([role, isActive])
   @@map("users")
@@ -54,6 +95,7 @@ model Group {
   updatedAt   DateTime @updatedAt @map("updated_at")
 
   members GroupMember[]
+  jobs    Job[]         @relation("JobSector")
 
   @@index([isActive])
   @@map("groups")
@@ -123,4 +165,113 @@ model AuditLog {
   @@index([entityType, entityId])
   @@index([action, createdAt])
   @@map("audit_logs")
+}
+
+model Board {
+  id          String    @id @default(cuid())
+  name        String
+  description String?
+  color       String    @default("#6366f1")
+  icon        String    @default("layout-grid")
+  type        BoardType @default(GENERAL)
+  isArchived  Boolean   @default(false) @map("is_archived")
+  position    Int       @default(0)
+  createdById String    @map("created_by_id")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  createdBy User         @relation("BoardCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  groups    BoardGroup[]
+  jobs      Job[]
+
+  @@index([isArchived, position])
+  @@index([createdById])
+  @@map("boards")
+}
+
+model BoardGroup {
+  id          String   @id @default(cuid())
+  boardId     String   @map("board_id")
+  name        String
+  color       String   @default("#3b82f6")
+  position    Int      @default(0)
+  isCollapsed Boolean  @default(false) @map("is_collapsed")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  board Board @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  jobs  Job[]
+
+  @@index([boardId, position])
+  @@map("board_groups")
+}
+
+model Job {
+  id          String      @id @default(cuid())
+  boardId     String      @map("board_id")
+  groupId     String      @map("group_id")
+  title       String
+  description String?     @db.Text
+  status      JobStatus   @default(BACKLOG)
+  priority    JobPriority @default(MEDIUM)
+  assigneeId  String?     @map("assignee_id")
+  sectorId    String?     @map("sector_id")
+  startDate   DateTime?   @map("start_date")
+  dueDate     DateTime?   @map("due_date")
+  position    Float       @default(0)
+  createdById String      @map("created_by_id")
+  createdAt   DateTime    @default(now()) @map("created_at")
+  updatedAt   DateTime    @updatedAt @map("updated_at")
+
+  board     Board       @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  group     BoardGroup  @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  assignee  User?       @relation("JobAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  sector    Group?      @relation("JobSector", fields: [sectorId], references: [id], onDelete: SetNull)
+  createdBy User        @relation("JobCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  steps     JobStep[]
+  updates   JobUpdate[]
+
+  @@index([boardId, groupId, position])
+  @@index([groupId, position])
+  @@index([status])
+  @@index([priority])
+  @@index([assigneeId])
+  @@index([sectorId])
+  @@index([createdById])
+  @@map("jobs")
+}
+
+model JobStep {
+  id         String     @id @default(cuid())
+  jobId      String     @map("job_id")
+  title      String
+  status     StepStatus @default(TODO)
+  assigneeId String?    @map("assignee_id")
+  dueDate    DateTime?  @map("due_date")
+  position   Int        @default(0)
+  createdAt  DateTime   @default(now()) @map("created_at")
+  updatedAt  DateTime   @updatedAt @map("updated_at")
+
+  job      Job   @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  assignee User? @relation("JobStepAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+
+  @@index([jobId, position])
+  @@index([assigneeId])
+  @@map("job_steps")
+}
+
+model JobUpdate {
+  id        String   @id @default(cuid())
+  jobId     String   @map("job_id")
+  authorId  String   @map("author_id")
+  content   String   @db.Text
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  job    Job  @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  author User @relation("JobUpdateAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([jobId, createdAt])
+  @@index([authorId])
+  @@map("job_updates")
 }
