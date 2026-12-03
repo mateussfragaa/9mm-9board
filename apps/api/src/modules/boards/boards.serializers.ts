@@ -192,6 +192,26 @@ export function serializeJobUpdate(update: JobUpdatePayload): JobUpdateItem {
   };
 }
 
+function parseDailyHoursJson(raw: Prisma.JsonValue | null): Record<string, number> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const result: Record<string, number> = {};
+  let count = 0;
+  for (const [key, val] of Object.entries(raw)) {
+    if (
+      /^\d{4}-\d{2}-\d{2}$/.test(key) &&
+      typeof val === 'number' &&
+      Number.isFinite(val) &&
+      val > 0
+    ) {
+      result[key] = Math.round(val * 100) / 100;
+      count += 1;
+    }
+  }
+  return count > 0 ? result : null;
+}
+
 export function serializeJob(job: JobFullPayload): JobItem {
   const columnValues: Record<string, string> = {};
   for (const entry of job.columnValues) {
@@ -208,6 +228,7 @@ export function serializeJob(job: JobFullPayload): JobItem {
     priority: job.priority,
     assignees: job.assignees.map((entry) => entry.user),
     estimatedHours: job.estimatedHours,
+    dailyHours: parseDailyHoursJson(job.dailyHours),
     sectorId: job.sectorId,
     sector: job.sector,
     startDate: job.startDate ? job.startDate.toISOString() : null,

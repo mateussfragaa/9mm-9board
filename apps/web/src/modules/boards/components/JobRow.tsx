@@ -39,6 +39,7 @@ export interface JobUpdatePatch {
   assigneeIds?: string[];
   assignees?: BoardUserSummary[];
   estimatedHours?: number | null;
+  dailyHours?: Record<string, number> | null;
   startDate?: string | null;
   dueDate?: string | null;
   groupId?: string;

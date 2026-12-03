@@ -34,7 +34,7 @@ import {
   type UpdateJobStepBody,
   type UserRole,
 } from '@9board/shared';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { prisma } from '../../lib/prisma.js';
 import { HttpError } from '../../shared/http/errors.js';
 import {
@@ -183,6 +183,28 @@ function resolveInputAssigneeIds(
     return assigneeId === null ? [] : [assigneeId];
   }
   return undefined;
+}
+
+function normalizeDailyHoursInput(
+  raw: Record<string, number> | null | undefined,
+): Record<string, number> | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+
+  const normalized: Record<string, number> = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(raw)) {
+    if (Number.isFinite(value) && value > 0) {
+      normalized[key] = Math.round(value * 100) / 100;
+      count += 1;
+    }
+  }
+  return count > 0 ? normalized : null;
+}
+
+function sumDailyHours(dailyHours: Record<string, number>): number {
+  const total = Object.values(dailyHours).reduce((acc, value) => acc + value, 0);
+  return Math.round(total * 100) / 100;
 }
 
 async function ensureBoardExists(boardId: string): Promise<void> {
@@ -979,6 +1001,14 @@ export async function createJob(
       ? 'MEDIUM'
       : (priorityLabels[0]?.key ?? 'MEDIUM'));
 
+  const normalizedDailyHours = normalizeDailyHoursInput(body.dailyHours);
+  const resolvedEstimatedHours =
+    body.estimatedHours !== undefined
+      ? body.estimatedHours
+      : normalizedDailyHours
+        ? sumDailyHours(normalizedDailyHours)
+        : null;
+
   const job = await prisma.job.create({
     data: {
       boardId,
@@ -987,7 +1017,8 @@ export async function createJob(
       description: body.description ?? null,
       status,
       priority,
-      estimatedHours: body.estimatedHours ?? null,
+      estimatedHours: resolvedEstimatedHours,
+      ...(normalizedDailyHours ? { dailyHours: normalizedDailyHours } : {}),
       sectorId: body.sectorId ?? null,
       startDate: body.startDate ? new Date(body.startDate) : null,
       dueDate: body.dueDate ? new Date(body.dueDate) : null,
@@ -1045,6 +1076,20 @@ export async function updateJob(
     await ensureSectorExists(body.sectorId);
   }
 
+  const normalizedDailyHours = normalizeDailyHoursInput(body.dailyHours);
+  const nextEstimatedHours =
+    body.estimatedHours !== undefined
+      ? body.estimatedHours
+      : normalizedDailyHours
+        ? sumDailyHours(normalizedDailyHours)
+        : undefined;
+  const dailyHoursData =
+    normalizedDailyHours !== undefined
+      ? (normalizedDailyHours ?? Prisma.DbNull)
+      : body.estimatedHours !== undefined
+        ? Prisma.DbNull
+        : undefined;
+
   const updated = await prisma.$transaction(async (tx) => {
     if (body.columnValues !== undefined) {
       await upsertJobColumnValues(tx, jobId, targetBoardId, body.columnValues);
@@ -1072,7 +1117,8 @@ export async function updateJob(
         ...(body.description !== undefined ? { description: body.description } : {}),
         ...(body.status !== undefined ? { status: body.status } : {}),
         ...(body.priority !== undefined ? { priority: body.priority } : {}),
-        ...(body.estimatedHours !== undefined ? { estimatedHours: body.estimatedHours } : {}),
+        ...(nextEstimatedHours !== undefined ? { estimatedHours: nextEstimatedHours } : {}),
+        ...(dailyHoursData !== undefined ? { dailyHours: dailyHoursData } : {}),
         ...(body.sectorId !== undefined ? { sectorId: body.sectorId } : {}),
         ...(body.startDate !== undefined
           ? { startDate: body.startDate ? new Date(body.startDate) : null }
@@ -1201,7 +1247,7 @@ export async function bulkUpdateJobs(body: BulkJobsBody, actor: ActorContext): P
     case 'updateEstimatedHours': {
       const result = await prisma.job.updateMany({
         where: { id: { in: uniqueIds } },
-        data: { estimatedHours: body.estimatedHours },
+        data: { estimatedHours: body.estimatedHours, dailyHours: Prisma.DbNull },
       });
       return result.count;
     }

@@ -248,6 +248,7 @@ model Job {
   status         String    @default("BACKLOG")
   priority       String    @default("MEDIUM")
   estimatedHours Float?    @map("estimated_hours")
+  dailyHours     Json?     @map("daily_hours")
   sectorId       String?   @map("sector_id")
   startDate      DateTime? @map("start_date")
   dueDate        DateTime? @map("due_date")

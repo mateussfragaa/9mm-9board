@@ -46,13 +46,16 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
 import {
   buildBoardFloatData,
+  buildEffectiveDailyHoursRecord,
   DAILY_CAPACITY_HOURS,
   diffDateKeys,
   FLOAT_OVERLOAD_BAR_HEIGHT,
+  FLOAT_PX_PER_HOUR,
   formatDateKeyFull,
   formatDateKeyShort,
   formatEstimatedHours,
@@ -65,8 +68,11 @@ import {
   getPrevEndDateKeyForShorten,
   getTodayDateKey,
   hasActiveFilters,
+  reconcileDailyHoursForNewSpan,
   resolveLabelMeta,
+  shiftDailyHoursRecord,
   shiftDateKey,
+  sumDailyHoursRecord,
   toDueDateIso,
   type BoardFiltersState,
   type FloatBlockSegment,
@@ -128,6 +134,19 @@ interface ResizeSession {
   rangeEndKey: string;
   dateMode: TimelineBarDateMode;
   startClientX: number;
+  currentClientX: number;
+  currentClientY: number;
+  activated: boolean;
+}
+
+interface HoursResizeSession {
+  job: JobItem;
+  rowKey: string;
+  dateKey: string;
+  baseDayHours: number;
+  currentDayHours: number;
+  baseDailyHoursMap: Record<string, number>;
+  startClientY: number;
   currentClientX: number;
   currentClientY: number;
   activated: boolean;
@@ -366,6 +385,50 @@ function FloatResizeHud({
   );
 }
 
+function FloatHoursResizeHud({ session }: { session: HoursResizeSession }) {
+  if (!session.activated || typeof document === 'undefined') return null;
+
+  const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const left = Math.max(12, Math.min(session.currentClientX + 16, viewportWidth - 280));
+  const top = Math.max(12, session.currentClientY - 22);
+  const deltaHours = Math.round((session.currentDayHours - session.baseDayHours) * 100) / 100;
+  const deltaLabel =
+    deltaHours === 0 ? null : `${deltaHours > 0 ? '+' : ''}${formatFloatHoursCompact(deltaHours)}`;
+  const nextDailyHours = {
+    ...session.baseDailyHoursMap,
+    [session.dateKey]: session.currentDayHours,
+  };
+  const nextTotalHours = sumDailyHoursRecord(nextDailyHours);
+  const totalDaysInMap = Object.keys(nextDailyHours).length;
+
+  return createPortal(
+    <div
+      style={{ left: `${String(left)}px`, top: `${String(top)}px` }}
+      className="pointer-events-none fixed z-50 flex items-center gap-2 rounded-xl border border-[#FACC15]/75 bg-[#121417]/95 px-3 py-2 text-xs shadow-2xl ring-1 ring-black/60 backdrop-blur-sm tabular-nums"
+    >
+      <Clock className="h-3.5 w-3.5 shrink-0 text-[#FACC15]" />
+      <span className="font-bold text-[#F3F4F6]">
+        {formatFloatBlockHours(session.currentDayHours)}
+      </span>
+      {totalDaysInMap > 1 && (
+        <span className="text-[11px] text-[#9CA3AF]">
+          · {formatFloatHoursCompact(nextTotalHours)} total
+        </span>
+      )}
+      {deltaLabel && (
+        <span
+          className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+            deltaHours > 0 ? 'bg-[#FACC15]/15 text-[#FACC15]' : 'bg-[#3B82F6]/15 text-[#93C5FD]'
+          }`}
+        >
+          {deltaLabel}
+        </span>
+      )}
+    </div>,
+    document.body,
+  );
+}
+
 function FloatDragOverlayCard({
   activeDrag,
   dropPreview,
@@ -474,11 +537,18 @@ interface FloatBlockItemProps {
   isTemp: boolean;
   isJobDraggedOnRow: boolean;
   isJobHoveredOnRow: boolean;
+  isJobHoursResizing: boolean;
   isAnyDragActive: boolean;
+  suppressNextClickRef: RefObject<boolean>;
   onHoverChange: (hovered: HoveredBlockState | null) => void;
   onStartResize: (
     e: ReactPointerEvent<HTMLDivElement>,
     mode: 'resize-start' | 'resize-end',
+    segment: FloatBlockSegment,
+    rowKey: string,
+  ) => void;
+  onStartHoursResize: (
+    e: ReactPointerEvent<HTMLDivElement>,
     segment: FloatBlockSegment,
     rowKey: string,
   ) => void;
@@ -494,9 +564,12 @@ function FloatBlockItem({
   isTemp,
   isJobDraggedOnRow,
   isJobHoveredOnRow,
+  isJobHoursResizing,
   isAnyDragActive,
+  suppressNextClickRef,
   onHoverChange,
   onStartResize,
+  onStartHoursResize,
   onExtendOneDay,
   onShortenOneDay,
   onOpenJobDetails,
@@ -549,6 +622,10 @@ function FloatBlockItem({
 
   function handleBlockClick(e: ReactMouseEvent<HTMLDivElement>) {
     e.stopPropagation();
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false;
+      return;
+    }
     if (isTemp || isDragging) return;
     onHoverChange(null);
     onOpenJobDetails(segment.job);
@@ -598,9 +675,11 @@ function FloatBlockItem({
       } ${theme.isDone ? 'opacity-70 hover:opacity-95' : 'shadow-sm'} ${
         isJobDraggedOnRow || isDragging ? 'border-dashed opacity-25' : ''
       } ${
-        isJobHoveredOnRow && !isJobDraggedOnRow
-          ? 'z-20 brightness-110 ring-1 ring-[#FACC15]/75'
-          : ''
+        isJobHoursResizing
+          ? 'z-20 ring-2 ring-[#FACC15]'
+          : isJobHoveredOnRow && !isJobDraggedOnRow
+            ? 'z-20 brightness-110 ring-1 ring-[#FACC15]/75'
+            : ''
       }`}
     >
       {/* Left Resize Handle (first allocated day when visible) */}
@@ -729,6 +808,31 @@ function FloatBlockItem({
           <span className="h-6 w-[2px] rounded-full bg-white/0 transition-colors group-hover/block:bg-white/45 group-hover/rhandle:bg-[#FACC15]" />
         </div>
       )}
+
+      {/* Bottom Hours Resize Handle */}
+      {!isTemp && (!isAnyDragActive || isJobHoursResizing) && (
+        <div
+          role="presentation"
+          title="Arraste para cima ou baixo para ajustar horas estimadas"
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            onStartHoursResize(e, segment, rowKey);
+          }}
+          onClick={(e) => {
+            e.stopPropagation();
+          }}
+          className="group/vhandle absolute right-2.5 bottom-0 left-2.5 z-20 flex h-2 cursor-ns-resize items-center justify-center"
+        >
+          <span
+            className={`h-[2px] w-7 rounded-full transition-colors ${
+              isJobHoursResizing
+                ? 'bg-[#FACC15]'
+                : 'bg-white/0 group-hover/block:bg-white/45 group-hover/vhandle:bg-[#FACC15]'
+            }`}
+          />
+        </div>
+      )}
     </div>
   );
 }
@@ -742,11 +846,19 @@ interface FloatDayCellProps {
   isPreviewBlocked: boolean;
   draggedJobIdOnRow: string | null;
   hoveredJobIdOnRow: string | null;
+  hoursResizingJobId: string | null;
+  hoursResizingDateKey: string | null;
   isAnyDragActive: boolean;
+  suppressNextClickRef: RefObject<boolean>;
   onHoverChange: (hovered: HoveredBlockState | null) => void;
   onStartResize: (
     e: ReactPointerEvent<HTMLDivElement>,
     mode: 'resize-start' | 'resize-end',
+    segment: FloatBlockSegment,
+    rowKey: string,
+  ) => void;
+  onStartHoursResize: (
+    e: ReactPointerEvent<HTMLDivElement>,
     segment: FloatBlockSegment,
     rowKey: string,
   ) => void;
@@ -764,9 +876,13 @@ function FloatDayCell({
   isPreviewBlocked,
   draggedJobIdOnRow,
   hoveredJobIdOnRow,
+  hoursResizingJobId,
+  hoursResizingDateKey,
   isAnyDragActive,
+  suppressNextClickRef,
   onHoverChange,
   onStartResize,
+  onStartHoursResize,
   onExtendOneDay,
   onShortenOneDay,
   onOpenJobDetails,
@@ -809,9 +925,14 @@ function FloatDayCell({
           isTemp={segment.job.id.startsWith('temp-')}
           isJobDraggedOnRow={draggedJobIdOnRow === segment.job.id}
           isJobHoveredOnRow={hoveredJobIdOnRow === segment.job.id}
+          isJobHoursResizing={
+            hoursResizingJobId === segment.job.id && hoursResizingDateKey === segment.dateKey
+          }
           isAnyDragActive={isAnyDragActive}
+          suppressNextClickRef={suppressNextClickRef}
           onHoverChange={onHoverChange}
           onStartResize={onStartResize}
+          onStartHoursResize={onStartHoursResize}
           onExtendOneDay={onExtendOneDay}
           onShortenOneDay={onShortenOneDay}
           onOpenJobDetails={onOpenJobDetails}
@@ -985,17 +1106,41 @@ export function BoardTimelineView({
   const [activeDrag, setActiveDrag] = useState<FloatDraggableData | null>(null);
   const [overCell, setOverCell] = useState<FloatDroppableCellData | null>(null);
   const [resizeSession, setResizeSession] = useState<ResizeSession | null>(null);
+  const [hoursResizeSession, setHoursResizeSession] = useState<HoursResizeSession | null>(null);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const headerTrackRef = useRef<HTMLDivElement | null>(null);
   const leftStickyRef = useRef<HTMLDivElement | null>(null);
   const todayCellRef = useRef<HTMLDivElement | null>(null);
   const resizeSessionRef = useRef<ResizeSession | null>(null);
+  const hoursResizeSessionRef = useRef<HoursResizeSession | null>(null);
+  const suppressNextClickRef = useRef(false);
   const pendingCenterTodayRef = useRef(true);
+
+  const previewBoard = useMemo(() => {
+    if (!hoursResizeSession?.activated) return board;
+    const targetJobId = hoursResizeSession.job.id;
+    const nextDailyHours: Record<string, number> = {
+      ...hoursResizeSession.baseDailyHoursMap,
+      [hoursResizeSession.dateKey]: hoursResizeSession.currentDayHours,
+    };
+    const nextEstimatedHours = sumDailyHoursRecord(nextDailyHours);
+    return {
+      ...board,
+      groups: board.groups.map((g) => ({
+        ...g,
+        jobs: g.jobs.map((j) =>
+          j.id === targetJobId
+            ? { ...j, dailyHours: nextDailyHours, estimatedHours: nextEstimatedHours }
+            : j,
+        ),
+      })),
+    };
+  }, [board, hoursResizeSession]);
 
   const floatData = useMemo(
     () =>
-      buildBoardFloatData(board, users, filters, {
+      buildBoardFloatData(previewBoard, users, filters, {
         anchorDateKey,
         scale,
         hideWeekends,
@@ -1005,7 +1150,7 @@ export function BoardTimelineView({
         currentUserId,
       }),
     [
-      board,
+      previewBoard,
       users,
       filters,
       anchorDateKey,
@@ -1124,6 +1269,11 @@ export function BoardTimelineView({
         startDate: toDueDateIso(startKey),
         dueDate: toDueDateIso(endKey),
       };
+      const reconciled = reconcileDailyHoursForNewSpan(session.job, startKey, endKey);
+      if (reconciled) {
+        patch.dailyHours = reconciled.dailyHours;
+        patch.estimatedHours = reconciled.estimatedHours;
+      }
       onUpdateJob(session.job.id, patch);
     },
     [computeResizePreviewDates, onUpdateJob],
@@ -1150,6 +1300,10 @@ export function BoardTimelineView({
       setResizeSession(null);
 
       if (!current?.activated) return;
+      suppressNextClickRef.current = true;
+      window.setTimeout(() => {
+        suppressNextClickRef.current = false;
+      }, 60);
       if (commit) {
         commitResizeSession(current);
       }
@@ -1226,23 +1380,168 @@ export function BoardTimelineView({
     setResizeSession(session);
   }
 
+  // --- Vertical Hours Resize Handlers ---
+
+  const isHoursResizing = hoursResizeSession !== null;
+  const isActivatedHoursResize = hoursResizeSession?.activated ?? false;
+
+  useEffect(() => {
+    if (!isActivatedHoursResize) return;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.cursor = 'ns-resize';
+    return () => {
+      document.body.style.cursor = prevCursor;
+    };
+  }, [isActivatedHoursResize]);
+
+  useEffect(() => {
+    if (!isHoursResizing) return;
+
+    function finishHoursResize(commit: boolean) {
+      const current = hoursResizeSessionRef.current;
+      hoursResizeSessionRef.current = null;
+      setHoursResizeSession(null);
+
+      if (!current?.activated) return;
+      suppressNextClickRef.current = true;
+      window.setTimeout(() => {
+        suppressNextClickRef.current = false;
+      }, 60);
+
+      if (commit && current.currentDayHours !== current.baseDayHours) {
+        const nextDailyHours: Record<string, number> = {
+          ...current.baseDailyHoursMap,
+          [current.dateKey]: current.currentDayHours,
+        };
+        const nextEstimatedHours = sumDailyHoursRecord(nextDailyHours);
+        onUpdateJob(current.job.id, {
+          dailyHours: nextDailyHours,
+          estimatedHours: nextEstimatedHours,
+        });
+      }
+    }
+
+    function handlePointerMove(e: PointerEvent) {
+      const current = hoursResizeSessionRef.current;
+      if (!current) return;
+
+      const dy = e.clientY - current.startClientY;
+      const activated = current.activated || Math.abs(dy) >= 4;
+      if (!activated) return;
+
+      if (!current.activated) {
+        setHoveredBlock(null);
+      }
+
+      const deltaDayHours = Math.round(dy / FLOAT_PX_PER_HOUR);
+      const nextDayHours =
+        deltaDayHours === 0
+          ? current.baseDayHours
+          : Math.max(1, Math.min(1000, Math.round(current.baseDayHours + deltaDayHours)));
+
+      const updated: HoursResizeSession = {
+        ...current,
+        currentDayHours: nextDayHours,
+        currentClientX: e.clientX,
+        currentClientY: e.clientY,
+        activated: true,
+      };
+      hoursResizeSessionRef.current = updated;
+      setHoursResizeSession(updated);
+    }
+
+    function handlePointerUp() {
+      finishHoursResize(true);
+    }
+
+    function handlePointerCancel() {
+      finishHoursResize(false);
+    }
+
+    function handleKeyDown(e: globalThis.KeyboardEvent) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        finishHoursResize(false);
+      }
+    }
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerCancel);
+    window.addEventListener('keydown', handleKeyDown);
+
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerCancel);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isHoursResizing, onUpdateJob]);
+
+  function handleStartHoursResize(
+    e: ReactPointerEvent<HTMLDivElement>,
+    segment: FloatBlockSegment,
+    rowKey: string,
+  ) {
+    if (e.button !== 0 || segment.job.id.startsWith('temp-')) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const allocatedDays = getJobAllocatedDayKeys(segment.rangeStartKey, segment.rangeEndKey);
+    const baseDailyHoursMap = buildEffectiveDailyHoursRecord(segment.job, allocatedDays);
+    const baseDayHours = baseDailyHoursMap[segment.dateKey] ?? segment.dayHours;
+    const session: HoursResizeSession = {
+      job: segment.job,
+      rowKey,
+      dateKey: segment.dateKey,
+      baseDayHours,
+      currentDayHours: baseDayHours,
+      baseDailyHoursMap,
+      startClientY: e.clientY,
+      currentClientX: e.clientX,
+      currentClientY: e.clientY,
+      activated: false,
+    };
+    hoursResizeSessionRef.current = session;
+    setHoursResizeSession(session);
+  }
+
   function handleExtendOneDay(segment: FloatBlockSegment) {
     if (segment.job.id.startsWith('temp-')) return;
     const nextEndKey = getNextEndDateKeyForExtend(segment.rangeStartKey, segment.rangeEndKey);
-    onUpdateJob(segment.job.id, {
+    const patch: JobUpdatePatch = {
       startDate: toDueDateIso(segment.rangeStartKey),
       dueDate: toDueDateIso(nextEndKey),
-    });
+    };
+    const reconciled = reconcileDailyHoursForNewSpan(
+      segment.job,
+      segment.rangeStartKey,
+      nextEndKey,
+    );
+    if (reconciled) {
+      patch.dailyHours = reconciled.dailyHours;
+      patch.estimatedHours = reconciled.estimatedHours;
+    }
+    onUpdateJob(segment.job.id, patch);
   }
 
   function handleShortenOneDay(segment: FloatBlockSegment) {
     if (segment.job.id.startsWith('temp-')) return;
     const prevEndKey = getPrevEndDateKeyForShorten(segment.rangeStartKey, segment.rangeEndKey);
     if (!prevEndKey) return;
-    onUpdateJob(segment.job.id, {
+    const patch: JobUpdatePatch = {
       startDate: toDueDateIso(segment.rangeStartKey),
       dueDate: toDueDateIso(prevEndKey),
-    });
+    };
+    const reconciled = reconcileDailyHoursForNewSpan(
+      segment.job,
+      segment.rangeStartKey,
+      prevEndKey,
+    );
+    if (reconciled) {
+      patch.dailyHours = reconciled.dailyHours;
+      patch.estimatedHours = reconciled.estimatedHours;
+    }
+    onUpdateJob(segment.job.id, patch);
   }
 
   // --- @dnd-kit Drag Handlers ---
@@ -1396,6 +1695,12 @@ export function BoardTimelineView({
       } else {
         patch.startDate = toDueDateIso(newStartKey);
       }
+      if (dragData.job.dailyHours) {
+        const shiftedDaily = shiftDailyHoursRecord(dragData.job.dailyHours, deltaDays);
+        if (shiftedDaily) {
+          patch.dailyHours = shiftedDaily;
+        }
+      }
     }
 
     if (rowChanged && canManageStructure) {
@@ -1480,7 +1785,9 @@ export function BoardTimelineView({
   const totalDays = floatData.days.length;
   const dayMinWidthPx = scale === 'week' ? (hideWeekends ? 176 : 148) : hideWeekends ? 124 : 108;
   const gridMinWidthPx = totalDays * dayMinWidthPx;
-  const isAnyDragActive = activeDrag !== null || isActivatedResize;
+  const isAnyDragActive = activeDrag !== null || isActivatedResize || isActivatedHoursResize;
+  const hoursResizingJobId = hoursResizeSession?.activated ? hoursResizeSession.job.id : null;
+  const hoursResizingDateKey = hoursResizeSession?.activated ? hoursResizeSession.dateKey : null;
   const hoveredRowKey = hoveredBlock?.rowKey ?? null;
   const hoveredJobId = hoveredBlock?.segment.job.id ?? null;
 
@@ -2004,14 +2311,18 @@ export function BoardTimelineView({
                                 row={row}
                                 day={day}
                                 cell={cell}
-                                board={board}
+                                board={previewBoard}
                                 isPreviewTarget={isDropPreviewCell || isResizePreviewCell}
                                 isPreviewBlocked={isDropPreviewCell && isRowBlocked}
                                 draggedJobIdOnRow={activeDraggedJobIdOnRow}
                                 hoveredJobIdOnRow={activeHoveredJobIdOnRow}
+                                hoursResizingJobId={hoursResizingJobId}
+                                hoursResizingDateKey={hoursResizingDateKey}
                                 isAnyDragActive={isAnyDragActive}
+                                suppressNextClickRef={suppressNextClickRef}
                                 onHoverChange={setHoveredBlock}
                                 onStartResize={handleStartResize}
+                                onStartHoursResize={handleStartHoursResize}
                                 onExtendOneDay={handleExtendOneDay}
                                 onShortenOneDay={handleShortenOneDay}
                                 onOpenJobDetails={onOpenJobDetails}
@@ -2131,6 +2442,7 @@ export function BoardTimelineView({
             previewEndKey={resizePreview.endKey}
           />
         )}
+        {hoursResizeSession?.activated && <FloatHoursResizeHud session={hoursResizeSession} />}
       </div>
 
       {/* @dnd-kit DragOverlay */}

@@ -178,6 +178,22 @@ export const EstimatedHoursSchema = z
   .positive('Horas estimadas devem ser maiores que zero.')
   .max(1000, 'Limite máximo de 1000 horas estimadas.');
 
+export const DailyHoursValueSchema = z
+  .number({ message: 'Informe um número válido de horas.' })
+  .finite('Informe um número válido de horas.')
+  .positive('Horas do dia devem ser maiores que zero.')
+  .max(1000, 'Limite máximo de 1000 horas por dia.');
+
+export const DailyHoursMapSchema = z
+  .record(
+    z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Chave de data deve estar no formato YYYY-MM-DD.'),
+    DailyHoursValueSchema,
+  )
+  .refine((obj) => Object.keys(obj).length <= 366, {
+    message: 'Limite máximo de 366 dias no mapa de horas diárias.',
+  });
+export type DailyHoursMap = z.infer<typeof DailyHoursMapSchema>;
+
 // --- Entity DTO Schemas ---
 
 export const BoardUserSummarySchema = z.object({
@@ -256,6 +272,7 @@ export const JobItemSchema = z.object({
   priority: JobPrioritySchema,
   assignees: z.array(BoardUserSummarySchema),
   estimatedHours: z.number().nullable(),
+  dailyHours: DailyHoursMapSchema.nullable(),
   sectorId: z.string().nullable(),
   sector: BoardSectorSummarySchema.nullable(),
   startDate: z.string().datetime().nullable(),
@@ -470,6 +487,7 @@ export const CreateJobBodySchema = z.object({
   assigneeIds: z.array(z.string().trim().min(1)).max(50).optional(),
   assigneeId: z.string().trim().min(1).nullable().optional(),
   estimatedHours: EstimatedHoursSchema.nullable().optional(),
+  dailyHours: DailyHoursMapSchema.nullable().optional(),
   sectorId: z.string().trim().min(1).nullable().optional(),
   startDate: nullableIsoDatetime.optional(),
   dueDate: nullableIsoDatetime.optional(),
@@ -486,6 +504,7 @@ export const UpdateJobBodySchema = z
     assigneeIds: z.array(z.string().trim().min(1)).max(50).optional(),
     assigneeId: z.string().trim().min(1).nullable().optional(),
     estimatedHours: EstimatedHoursSchema.nullable().optional(),
+    dailyHours: DailyHoursMapSchema.nullable().optional(),
     sectorId: z.string().trim().min(1).nullable().optional(),
     startDate: nullableIsoDatetime.optional(),
     dueDate: nullableIsoDatetime.optional(),
@@ -502,6 +521,7 @@ export const UpdateJobBodySchema = z
       data.assigneeIds !== undefined ||
       data.assigneeId !== undefined ||
       data.estimatedHours !== undefined ||
+      data.dailyHours !== undefined ||
       data.sectorId !== undefined ||
       data.startDate !== undefined ||
       data.dueDate !== undefined ||

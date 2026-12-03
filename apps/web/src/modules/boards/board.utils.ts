@@ -1389,6 +1389,84 @@ export function getPrevEndDateKeyForShorten(
   return currentSpan[currentSpan.length - 2] ?? null;
 }
 
+export function resolveJobHoursByDate(
+  job: JobItem,
+  allocatedDays: ReadonlyArray<string>,
+): { hoursByDate: Map<string, number>; totalJobHours: number; usesDefaultHours: boolean } {
+  const fallbackTotal = job.estimatedHours ?? DAILY_CAPACITY_HOURS;
+  const autoMap = distributeHoursAcrossDays(fallbackTotal, allocatedDays);
+  const manualMap = job.dailyHours;
+  const hoursByDate = new Map<string, number>();
+
+  let sum = 0;
+  let hasManualEntry = false;
+
+  for (const dayKey of allocatedDays) {
+    const manualVal = manualMap?.[dayKey];
+    if (typeof manualVal === 'number' && Number.isFinite(manualVal) && manualVal > 0) {
+      hoursByDate.set(dayKey, manualVal);
+      sum += manualVal;
+      hasManualEntry = true;
+    } else {
+      const autoVal = autoMap.get(dayKey) ?? DAILY_CAPACITY_HOURS;
+      hoursByDate.set(dayKey, autoVal);
+      sum += autoVal;
+    }
+  }
+
+  return {
+    hoursByDate,
+    totalJobHours: hasManualEntry ? Math.round(sum * 100) / 100 : fallbackTotal,
+    usesDefaultHours: !hasManualEntry && job.estimatedHours === null,
+  };
+}
+
+export function buildEffectiveDailyHoursRecord(
+  job: JobItem,
+  allocatedDays: ReadonlyArray<string>,
+): Record<string, number> {
+  const { hoursByDate } = resolveJobHoursByDate(job, allocatedDays);
+  return Object.fromEntries(hoursByDate);
+}
+
+export function sumDailyHoursRecord(dailyHours: Record<string, number>): number {
+  const total = Object.values(dailyHours).reduce((acc, value) => acc + value, 0);
+  return Math.round(total * 100) / 100;
+}
+
+export function shiftDailyHoursRecord(
+  dailyHours: Record<string, number> | null,
+  deltaDays: number,
+): Record<string, number> | null {
+  if (!dailyHours || deltaDays === 0) return dailyHours;
+  const shifted: Record<string, number> = {};
+  for (const [dateKey, hours] of Object.entries(dailyHours)) {
+    shifted[shiftDateKey(dateKey, deltaDays)] = hours;
+  }
+  return shifted;
+}
+
+export function reconcileDailyHoursForNewSpan(
+  job: JobItem,
+  newStartKey: string,
+  newEndKey: string,
+): { dailyHours: Record<string, number>; estimatedHours: number } | null {
+  if (!job.dailyHours) return null;
+  const newAllocatedDays = getJobAllocatedDayKeys(newStartKey, newEndKey);
+  const nextDailyHours: Record<string, number> = {};
+  for (const dayKey of newAllocatedDays) {
+    const existingVal = job.dailyHours[dayKey];
+    nextDailyHours[dayKey] =
+      typeof existingVal === 'number' && Number.isFinite(existingVal) && existingVal > 0
+        ? existingVal
+        : DAILY_CAPACITY_HOURS;
+  }
+  return {
+    dailyHours: nextDailyHours,
+    estimatedHours: sumDailyHoursRecord(nextDailyHours),
+  };
+}
+
 function buildFloatWindowDays(
   anchorDateKey: string,
   scale: TimelineScale,
@@ -1725,9 +1803,10 @@ export function buildBoardFloatData(
       }
 
       const allocatedDays = getJobAllocatedDayKeys(rangeStartKey, rangeEndKey);
-      const totalJobHours = job.estimatedHours ?? DAILY_CAPACITY_HOURS;
-      const usesDefaultHours = job.estimatedHours === null;
-      const hoursByDate = distributeHoursAcrossDays(totalJobHours, allocatedDays);
+      const { hoursByDate, totalJobHours, usesDefaultHours } = resolveJobHoursByDate(
+        job,
+        allocatedDays,
+      );
       const hasVisibleAllocation = allocatedDays.some((dayKey) => visibleDaySet.has(dayKey));
 
       if (hasVisibleAllocation) {

@@ -823,6 +823,7 @@ export function BoardPage({
       priority: defaultPriority,
       assignees: optimisticAssignees,
       estimatedHours: null,
+      dailyHours: null,
       sectorId: null,
       sector: null,
       startDate: null,
@@ -959,6 +960,20 @@ export function BoardPage({
           const nextColumnValues = patch.columnValues
             ? mergeColumnValues(existing.columnValues, patch.columnValues)
             : existing.columnValues;
+          const nextEstimatedHours =
+            patch.estimatedHours !== undefined
+              ? patch.estimatedHours
+              : patch.dailyHours !== undefined && patch.dailyHours !== null
+                ? Math.round(
+                    Object.values(patch.dailyHours).reduce((acc, val) => acc + val, 0) * 100,
+                  ) / 100
+                : existing.estimatedHours;
+          const nextDailyHours =
+            patch.dailyHours !== undefined
+              ? patch.dailyHours
+              : patch.estimatedHours !== undefined
+                ? null
+                : existing.dailyHours;
           updatedJob = {
             ...existing,
             ...(patch.title !== undefined ? { title: patch.title } : {}),
@@ -966,7 +981,8 @@ export function BoardPage({
             ...(patch.status !== undefined ? { status: patch.status } : {}),
             ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
             ...(patch.assignees !== undefined ? { assignees: patch.assignees } : {}),
-            ...(patch.estimatedHours !== undefined ? { estimatedHours: patch.estimatedHours } : {}),
+            estimatedHours: nextEstimatedHours,
+            dailyHours: nextDailyHours,
             ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
             ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
             ...(patch.groupId !== undefined ? { groupId: patch.groupId } : {}),
@@ -1017,6 +1033,7 @@ export function BoardPage({
       ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
       ...(patch.assigneeIds !== undefined ? { assigneeIds: patch.assigneeIds } : {}),
       ...(patch.estimatedHours !== undefined ? { estimatedHours: patch.estimatedHours } : {}),
+      ...(patch.dailyHours !== undefined ? { dailyHours: patch.dailyHours } : {}),
       ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
       ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
       ...(patch.groupId !== undefined ? { groupId: patch.groupId } : {}),
