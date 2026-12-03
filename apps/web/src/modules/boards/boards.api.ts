@@ -8,10 +8,13 @@ import type {
   CreateBoardGroupBody,
   CreateJobBody,
   CreateJobStepBody,
+  CreateJobUpdateBody,
   GetBoardQuery,
   JobResponse,
   JobStepResponse,
+  JobUpdateResponse,
   ListBoardsResponse,
+  ListJobUpdatesResponse,
   ListWorkspaceUsersResponse,
   UpdateBoardBody,
   UpdateBoardGroupBody,
@@ -38,7 +41,10 @@ export async function listBoards(): Promise<ListBoardsResponse> {
   return apiClient<ListBoardsResponse>('/boards');
 }
 
-export async function getBoardById(id: string, query?: GetBoardQuery): Promise<BoardDetailResponse> {
+export async function getBoardById(
+  id: string,
+  query?: GetBoardQuery,
+): Promise<BoardDetailResponse> {
   const qs = buildQueryString(
     query
       ? {
@@ -156,6 +162,28 @@ export async function updateJobStep(
 
 export async function deleteJobStep(stepId: string): Promise<undefined> {
   return apiClient<undefined>(`/steps/${encodeURIComponent(stepId)}`, {
+    method: 'DELETE',
+  });
+}
+
+// --- Job Updates ---
+
+export async function listJobUpdates(jobId: string): Promise<ListJobUpdatesResponse> {
+  return apiClient<ListJobUpdatesResponse>(`/jobs/${encodeURIComponent(jobId)}/updates`);
+}
+
+export async function createJobUpdate(
+  jobId: string,
+  body: CreateJobUpdateBody,
+): Promise<JobUpdateResponse> {
+  return apiClient<JobUpdateResponse>(`/jobs/${encodeURIComponent(jobId)}/updates`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function deleteJobUpdate(updateId: string): Promise<undefined> {
+  return apiClient<undefined>(`/updates/${encodeURIComponent(updateId)}`, {
     method: 'DELETE',
   });
 }

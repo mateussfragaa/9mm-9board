@@ -17,7 +17,7 @@ export function ToastList({ toasts, onDismiss }: ToastListProps) {
   return (
     <div
       aria-live="polite"
-      className="fixed right-5 bottom-5 z-50 flex w-full max-w-sm flex-col gap-2"
+      className="fixed right-5 bottom-5 z-[60] flex w-full max-w-sm flex-col gap-2"
     >
       {toasts.map((toast) => {
         const isError = toast.type === 'error';

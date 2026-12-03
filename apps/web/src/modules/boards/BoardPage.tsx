@@ -2,22 +2,44 @@ import type {
   BoardDetail,
   BoardSummary,
   BoardUserSummary,
+  BulkJobsBody,
   JobItem,
+  JobPriority,
+  JobStatus,
   JobStepItem,
 } from '@9board/shared';
+import {
+  closestCorners,
+  DndContext,
+  DragOverlay,
+  KeyboardSensor,
+  PointerSensor,
+  pointerWithin,
+  rectIntersection,
+  useSensor,
+  useSensors,
+  type CollisionDetection,
+  type DragEndEvent,
+  type DragOverEvent,
+  type DragStartEvent,
+} from '@dnd-kit/core';
+import { arrayMove, sortableKeyboardCoordinates } from '@dnd-kit/sortable';
 import { FolderPlus, Loader2, RotateCcw, SearchX } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ConfirmModal } from '../../features/admin/components/ConfirmModal';
 import { ApiError } from '../../lib/api';
 import {
   buildBoardSections,
+  calculateJobInsertPosition,
   hasActiveFilters,
   INITIAL_BOARD_FILTERS,
+  sortJobsByPosition,
   type BoardFiltersState,
   type GroupByMode,
   type TableSectionView,
 } from './board.utils';
 import {
+  bulkUpdateJobs,
   createBoardGroup,
   createJob,
   createJobStep,
@@ -32,7 +54,9 @@ import {
 } from './boards.api';
 import { BoardGroupSection } from './components/BoardGroupSection';
 import { BoardHeader } from './components/BoardHeader';
-import type { JobUpdatePatch, StepUpdatePatch } from './components/JobRow';
+import { BulkActionsBar } from './components/BulkActionsBar';
+import { JobDetailsDrawer } from './components/JobDetailsDrawer';
+import { JobDragOverlay, type JobUpdatePatch, type StepUpdatePatch } from './components/JobRow';
 import { ToastList, type BoardToastItem } from './components/ToastList';
 
 interface BoardPageProps {
@@ -46,6 +70,20 @@ interface BoardPageProps {
 function getErrorMessage(err: unknown, fallback: string): string {
   if (err instanceof ApiError) return err.message;
   return fallback;
+}
+
+const GROUP_DROPPABLE_PREFIX = 'group:';
+
+function isGroupDroppableId(id: string): boolean {
+  return id.startsWith(GROUP_DROPPABLE_PREFIX);
+}
+
+function extractGroupIdFromDroppable(id: string): string {
+  return id.slice(GROUP_DROPPABLE_PREFIX.length);
+}
+
+function findGroupContainingJob(board: BoardDetail, jobId: string) {
+  return board.groups.find((g) => g.jobs.some((j) => j.id === jobId)) ?? null;
 }
 
 export function BoardPage({
@@ -64,6 +102,16 @@ export function BoardPage({
   const [virtualCollapsedMap, setVirtualCollapsedMap] = useState<Record<string, boolean>>({});
   const [expandedJobIds, setExpandedJobIds] = useState<Set<string>>(() => new Set());
 
+  // Drawer & selection states
+  const [openJobId, setOpenJobId] = useState<string | null>(null);
+  const [selectedJobIds, setSelectedJobIds] = useState<Set<string>>(() => new Set());
+  const [isBulkSubmitting, setIsBulkSubmitting] = useState(false);
+  const [isBulkDeleteConfirmOpen, setIsBulkDeleteConfirmOpen] = useState(false);
+
+  // Drag-and-drop state
+  const [activeDragJobId, setActiveDragJobId] = useState<string | null>(null);
+  const dragSnapshotRef = useRef<BoardDetail | null>(null);
+
   const [toasts, setToasts] = useState<BoardToastItem[]>([]);
 
   // Delete confirmations
@@ -76,6 +124,40 @@ export function BoardPage({
 
   const firstQuickAddInputRef = useRef<HTMLInputElement | null>(null);
   const lastHandledQuickAddSignalRef = useRef(0);
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, {
+      activationConstraint: {
+        distance: 5,
+      },
+    }),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+    }),
+  );
+
+  const collisionDetectionStrategy: CollisionDetection = useCallback((args) => {
+    const pointerCollisions = pointerWithin(args);
+    const intersections = pointerCollisions.length > 0 ? pointerCollisions : rectIntersection(args);
+
+    const jobCollisions = intersections.filter((c) => !isGroupDroppableId(String(c.id)));
+    if (jobCollisions.length > 0) {
+      return closestCorners({
+        ...args,
+        droppableContainers: args.droppableContainers.filter((dc) =>
+          jobCollisions.some((c) => c.id === dc.id),
+        ),
+      });
+    }
+
+    const groupCollisions = intersections.filter((c) => isGroupDroppableId(String(c.id)));
+    const firstGroupCollision = groupCollisions[0];
+    if (firstGroupCollision) {
+      return [firstGroupCollision];
+    }
+
+    return closestCorners(args);
+  }, []);
 
   const pushToast = useCallback((type: BoardToastItem['type'], message: string) => {
     const id = `${String(Date.now())}-${Math.random().toString(36).slice(2, 8)}`;
@@ -107,6 +189,11 @@ export function BoardPage({
     setFilters(INITIAL_BOARD_FILTERS);
     setGroupBy('group');
     setExpandedJobIds(new Set());
+    setSelectedJobIds(new Set());
+    setOpenJobId(null);
+    setIsBulkDeleteConfirmOpen(false);
+    setActiveDragJobId(null);
+    dragSnapshotRef.current = null;
     void fetchBoard();
   }, [fetchBoard]);
 
@@ -134,9 +221,7 @@ export function BoardPage({
         prev
           ? {
               ...prev,
-              groups: prev.groups.map((g, idx) =>
-                idx === 0 ? { ...g, isCollapsed: false } : g,
-              ),
+              groups: prev.groups.map((g, idx) => (idx === 0 ? { ...g, isCollapsed: false } : g)),
             }
           : prev,
       );
@@ -161,6 +246,41 @@ export function BoardPage({
   const filteredJobsCount = useMemo(() => {
     return sections.reduce((acc, s) => acc + s.jobs.length, 0);
   }, [sections]);
+
+  const openJobContext = useMemo(() => {
+    if (!board || !openJobId) return null;
+    for (const group of board.groups) {
+      const found = group.jobs.find((j) => j.id === openJobId);
+      if (found) {
+        return {
+          job: found,
+          group: { id: group.id, name: group.name, color: group.color },
+        };
+      }
+    }
+    return null;
+  }, [board, openJobId]);
+
+  const activeDragContext = useMemo(() => {
+    if (!board || !activeDragJobId) return null;
+    for (const group of board.groups) {
+      const found = group.jobs.find((j) => j.id === activeDragJobId);
+      if (found) {
+        return { job: found, groupColor: group.color };
+      }
+    }
+    return null;
+  }, [board, activeDragJobId]);
+
+  const bulkTargetGroups = useMemo(() => {
+    if (!board) return [];
+    return board.groups.map((g) => ({
+      id: g.id,
+      name: g.name,
+      color: g.color,
+      jobsCount: g.jobs.length,
+    }));
+  }, [board]);
 
   // Sync sidebar summary count/name whenever board changes
   const syncSidebarSummary = useCallback(
@@ -300,6 +420,10 @@ export function BoardPage({
     const target = groupToDelete;
     setGroupToDelete(null);
 
+    const removedJobIds = new Set(
+      board.groups.find((g) => g.id === target.id)?.jobs.map((j) => j.id) ?? [],
+    );
+
     const snapshot = board;
     const optimistic: BoardDetail = {
       ...board,
@@ -307,6 +431,17 @@ export function BoardPage({
     };
     setBoard(optimistic);
     syncSidebarSummary(optimistic);
+
+    if (removedJobIds.size > 0) {
+      setSelectedJobIds((prev) => {
+        const next = new Set(prev);
+        for (const id of removedJobIds) next.delete(id);
+        return next;
+      });
+      if (openJobId && removedJobIds.has(openJobId)) {
+        setOpenJobId(null);
+      }
+    }
 
     void deleteBoardGroup(target.id).catch((err: unknown) => {
       setBoard(snapshot);
@@ -334,6 +469,11 @@ export function BoardPage({
           ? 'DONE'
           : 'BACKLOG';
 
+    const maxPos = targetGroup.jobs.reduce(
+      (max, job) => (job.position > max ? job.position : max),
+      -1,
+    );
+
     const optimisticJob: JobItem = {
       id: tempId,
       boardId: board.id,
@@ -348,7 +488,7 @@ export function BoardPage({
       sector: null,
       startDate: null,
       dueDate: null,
-      position: targetGroup.jobs.length,
+      position: maxPos + 1,
       createdById: board.createdById,
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -365,7 +505,7 @@ export function BoardPage({
     setBoard(optimistic);
     syncSidebarSummary(optimistic);
 
-    void createJob(board.id, { title, groupId })
+    void createJob(board.id, { title, groupId, priority: 'MEDIUM' })
       .then((res) => {
         setBoard((current) => {
           if (!current) return current;
@@ -392,31 +532,41 @@ export function BoardPage({
     if (!board) return;
     const snapshot = board;
 
-    setBoard({
-      ...board,
-      groups: board.groups.map((g) => ({
-        ...g,
-        jobs: g.jobs.map((job) => {
-          if (job.id !== jobId) return job;
-          return {
-            ...job,
-            ...(patch.title !== undefined ? { title: patch.title } : {}),
-            ...(patch.status !== undefined ? { status: patch.status } : {}),
-            ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
-            ...(patch.assigneeId !== undefined ? { assigneeId: patch.assigneeId } : {}),
-            ...(patch.assignee !== undefined ? { assignee: patch.assignee } : {}),
-            ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
-          };
-        }),
-      })),
-    });
+    setBoard((current) =>
+      current
+        ? {
+            ...current,
+            groups: current.groups.map((g) => ({
+              ...g,
+              jobs: g.jobs.map((job) => {
+                if (job.id !== jobId) return job;
+                return {
+                  ...job,
+                  ...(patch.title !== undefined ? { title: patch.title } : {}),
+                  ...(patch.description !== undefined ? { description: patch.description } : {}),
+                  ...(patch.status !== undefined ? { status: patch.status } : {}),
+                  ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+                  ...(patch.assigneeId !== undefined ? { assigneeId: patch.assigneeId } : {}),
+                  ...(patch.assignee !== undefined ? { assignee: patch.assignee } : {}),
+                  ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
+                  ...(patch.groupId !== undefined ? { groupId: patch.groupId } : {}),
+                  ...(patch.position !== undefined ? { position: patch.position } : {}),
+                };
+              }),
+            })),
+          }
+        : current,
+    );
 
     const apiPayload = {
       ...(patch.title !== undefined ? { title: patch.title } : {}),
+      ...(patch.description !== undefined ? { description: patch.description } : {}),
       ...(patch.status !== undefined ? { status: patch.status } : {}),
       ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
       ...(patch.assigneeId !== undefined ? { assigneeId: patch.assigneeId } : {}),
       ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
+      ...(patch.groupId !== undefined ? { groupId: patch.groupId } : {}),
+      ...(patch.position !== undefined ? { position: patch.position } : {}),
     };
 
     void updateJob(jobId, apiPayload)
@@ -439,6 +589,46 @@ export function BoardPage({
       });
   }
 
+  async function handleSaveJobDescription(
+    jobId: string,
+    description: string | null,
+  ): Promise<boolean> {
+    if (!board) return false;
+    const snapshot = board;
+
+    setBoard((current) =>
+      current
+        ? {
+            ...current,
+            groups: current.groups.map((g) => ({
+              ...g,
+              jobs: g.jobs.map((job) => (job.id === jobId ? { ...job, description } : job)),
+            })),
+          }
+        : current,
+    );
+
+    try {
+      const res = await updateJob(jobId, { description });
+      setBoard((current) =>
+        current
+          ? {
+              ...current,
+              groups: current.groups.map((g) => ({
+                ...g,
+                jobs: g.jobs.map((j) => (j.id === jobId ? res.job : j)),
+              })),
+            }
+          : current,
+      );
+      return true;
+    } catch (err: unknown) {
+      setBoard(snapshot);
+      pushToast('error', getErrorMessage(err, 'Erro ao salvar briefing. Alteração revertida.'));
+      return false;
+    }
+  }
+
   function handleConfirmDeleteJob() {
     if (!board || !jobToDelete) return;
     const target = jobToDelete;
@@ -454,6 +644,16 @@ export function BoardPage({
     };
     setBoard(optimistic);
     syncSidebarSummary(optimistic);
+
+    setSelectedJobIds((prev) => {
+      if (!prev.has(target.id)) return prev;
+      const next = new Set(prev);
+      next.delete(target.id);
+      return next;
+    });
+    if (openJobId === target.id) {
+      setOpenJobId(null);
+    }
 
     void deleteJob(target.id).catch((err: unknown) => {
       setBoard(snapshot);
@@ -482,30 +682,34 @@ export function BoardPage({
     const tempId = `temp-step-${String(Date.now())}-${Math.random().toString(36).slice(2, 6)}`;
     const nowIso = new Date().toISOString();
 
-    setBoard({
-      ...board,
-      groups: board.groups.map((g) => ({
-        ...g,
-        jobs: g.jobs.map((job) => {
-          if (job.id !== jobId) return job;
-          const optimisticStep: JobStepItem = {
-            id: tempId,
-            jobId,
-            title,
-            status: 'TODO',
-            assigneeId: null,
-            assignee: null,
-            dueDate: null,
-            position: job.steps.length,
-            createdAt: nowIso,
-            updatedAt: nowIso,
-          };
-          return { ...job, steps: [...job.steps, optimisticStep] };
-        }),
-      })),
-    });
+    setBoard((current) =>
+      current
+        ? {
+            ...current,
+            groups: current.groups.map((g) => ({
+              ...g,
+              jobs: g.jobs.map((job) => {
+                if (job.id !== jobId) return job;
+                const optimisticStep: JobStepItem = {
+                  id: tempId,
+                  jobId,
+                  title,
+                  status: 'TODO',
+                  assigneeId: null,
+                  assignee: null,
+                  dueDate: null,
+                  position: job.steps.length,
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                };
+                return { ...job, steps: [...job.steps, optimisticStep] };
+              }),
+            })),
+          }
+        : current,
+    );
 
-    void createJobStep(jobId, { title })
+    void createJobStep(jobId, { title, status: 'TODO' })
       .then((res) => {
         setBoard((current) =>
           current
@@ -536,29 +740,33 @@ export function BoardPage({
     if (!board) return;
     const snapshot = board;
 
-    setBoard({
-      ...board,
-      groups: board.groups.map((g) => ({
-        ...g,
-        jobs: g.jobs.map((job) => {
-          if (job.id !== jobId) return job;
-          return {
-            ...job,
-            steps: job.steps.map((step) => {
-              if (step.id !== stepId) return step;
-              return {
-                ...step,
-                ...(patch.title !== undefined ? { title: patch.title } : {}),
-                ...(patch.status !== undefined ? { status: patch.status } : {}),
-                ...(patch.assigneeId !== undefined ? { assigneeId: patch.assigneeId } : {}),
-                ...(patch.assignee !== undefined ? { assignee: patch.assignee } : {}),
-                ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
-              };
-            }),
-          };
-        }),
-      })),
-    });
+    setBoard((current) =>
+      current
+        ? {
+            ...current,
+            groups: current.groups.map((g) => ({
+              ...g,
+              jobs: g.jobs.map((job) => {
+                if (job.id !== jobId) return job;
+                return {
+                  ...job,
+                  steps: job.steps.map((step) => {
+                    if (step.id !== stepId) return step;
+                    return {
+                      ...step,
+                      ...(patch.title !== undefined ? { title: patch.title } : {}),
+                      ...(patch.status !== undefined ? { status: patch.status } : {}),
+                      ...(patch.assigneeId !== undefined ? { assigneeId: patch.assigneeId } : {}),
+                      ...(patch.assignee !== undefined ? { assignee: patch.assignee } : {}),
+                      ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
+                    };
+                  }),
+                };
+              }),
+            })),
+          }
+        : current,
+    );
 
     const apiPayload = {
       ...(patch.title !== undefined ? { title: patch.title } : {}),
@@ -590,7 +798,10 @@ export function BoardPage({
       })
       .catch((err: unknown) => {
         setBoard(snapshot);
-        pushToast('error', getErrorMessage(err, 'Erro ao atualizar subetapa. Alteração revertida.'));
+        pushToast(
+          'error',
+          getErrorMessage(err, 'Erro ao atualizar subetapa. Alteração revertida.'),
+        );
       });
   }
 
@@ -598,17 +809,21 @@ export function BoardPage({
     if (!board) return;
     const snapshot = board;
 
-    setBoard({
-      ...board,
-      groups: board.groups.map((g) => ({
-        ...g,
-        jobs: g.jobs.map((job) =>
-          job.id === jobId
-            ? { ...job, steps: job.steps.filter((s) => s.id !== stepId) }
-            : job,
-        ),
-      })),
-    });
+    setBoard((current) =>
+      current
+        ? {
+            ...current,
+            groups: current.groups.map((g) => ({
+              ...g,
+              jobs: g.jobs.map((job) =>
+                job.id === jobId
+                  ? { ...job, steps: job.steps.filter((s) => s.id !== stepId) }
+                  : job,
+              ),
+            })),
+          }
+        : current,
+    );
 
     void deleteJobStep(stepId).catch((err: unknown) => {
       setBoard(snapshot);
@@ -616,12 +831,364 @@ export function BoardPage({
     });
   }
 
+  // --- Drawer Details & Updates Counter Sync ---
+
   function handleOpenJobDetails(job: JobItem) {
-    pushToast(
-      'success',
-      `Job "${job.title}" (${String(job.updatesCount)} ${
-        job.updatesCount === 1 ? 'comentário' : 'comentários'
-      }) — Drawer de detalhes chega na Etapa 3C.`,
+    if (job.id.startsWith('temp-')) return;
+    setOpenJobId(job.id);
+  }
+
+  const handleSyncUpdatesCount = useCallback((jobId: string, updatesCount: number) => {
+    setBoard((current) => {
+      if (!current) return current;
+      const needsUpdate = current.groups.some((g) =>
+        g.jobs.some((job) => job.id === jobId && job.updatesCount !== updatesCount),
+      );
+      if (!needsUpdate) return current;
+      return {
+        ...current,
+        groups: current.groups.map((g) => ({
+          ...g,
+          jobs: g.jobs.map((job) => (job.id === jobId ? { ...job, updatesCount } : job)),
+        })),
+      };
+    });
+  }, []);
+
+  // --- Drag-and-Drop Handlers ---
+
+  function handleDragStart(event: DragStartEvent) {
+    if (!board || groupBy !== 'group') return;
+    const activeId = String(event.active.id);
+    dragSnapshotRef.current = board;
+    setActiveDragJobId(activeId);
+  }
+
+  function handleDragOver(event: DragOverEvent) {
+    const { active, over } = event;
+    if (!over || !board || groupBy !== 'group') return;
+
+    const activeId = String(active.id);
+    const overId = String(over.id);
+    if (activeId === overId) return;
+
+    const sourceGroup = findGroupContainingJob(board, activeId);
+    if (!sourceGroup) return;
+
+    const targetGroupId = isGroupDroppableId(overId)
+      ? extractGroupIdFromDroppable(overId)
+      : findGroupContainingJob(board, overId)?.id;
+
+    if (!targetGroupId || sourceGroup.id === targetGroupId) return;
+
+    const activeJob = sourceGroup.jobs.find((j) => j.id === activeId);
+    if (!activeJob) return;
+
+    const targetGroup = board.groups.find((g) => g.id === targetGroupId);
+    if (!targetGroup) return;
+
+    let insertIndex = targetGroup.jobs.length;
+    if (!isGroupDroppableId(overId)) {
+      const overIndex = targetGroup.jobs.findIndex((j) => j.id === overId);
+      if (overIndex >= 0) {
+        const translatedRect = active.rect.current.translated;
+        const isBelowOverItem =
+          translatedRect !== null && translatedRect.top > over.rect.top + over.rect.height / 2;
+        insertIndex = overIndex + (isBelowOverItem ? 1 : 0);
+      }
+    }
+
+    const movedJob: JobItem = { ...activeJob, groupId: targetGroupId };
+
+    setBoard((current) => {
+      if (!current) return current;
+      const currentSource = findGroupContainingJob(current, activeId);
+      if (!currentSource || currentSource.id === targetGroupId) return current;
+
+      return {
+        ...current,
+        groups: current.groups.map((g) => {
+          if (g.id === currentSource.id) {
+            return { ...g, jobs: g.jobs.filter((j) => j.id !== activeId) };
+          }
+          if (g.id === targetGroupId) {
+            const withoutActive = g.jobs.filter((j) => j.id !== activeId);
+            const clamped = Math.max(0, Math.min(insertIndex, withoutActive.length));
+            const nextJobs = [
+              ...withoutActive.slice(0, clamped),
+              movedJob,
+              ...withoutActive.slice(clamped),
+            ];
+            return { ...g, jobs: nextJobs };
+          }
+          return g;
+        }),
+      };
+    });
+  }
+
+  function handleDragEnd(event: DragEndEvent) {
+    const snapshot = dragSnapshotRef.current;
+    dragSnapshotRef.current = null;
+    setActiveDragJobId(null);
+
+    if (!snapshot || !board) return;
+
+    const { active, over } = event;
+    if (!over) {
+      setBoard(snapshot);
+      return;
+    }
+
+    const activeId = String(active.id);
+    const overId = String(over.id);
+
+    const currentGroup = findGroupContainingJob(board, activeId);
+    if (!currentGroup) {
+      setBoard(snapshot);
+      return;
+    }
+
+    let nextBoard = board;
+
+    if (!isGroupDroppableId(overId) && activeId !== overId) {
+      const oldIndex = currentGroup.jobs.findIndex((j) => j.id === activeId);
+      const newIndex = currentGroup.jobs.findIndex((j) => j.id === overId);
+      if (oldIndex !== -1 && newIndex !== -1 && oldIndex !== newIndex) {
+        const reorderedJobs = arrayMove(currentGroup.jobs, oldIndex, newIndex);
+        nextBoard = {
+          ...board,
+          groups: board.groups.map((g) =>
+            g.id === currentGroup.id ? { ...g, jobs: reorderedJobs } : g,
+          ),
+        };
+      }
+    }
+
+    const origGroup = findGroupContainingJob(snapshot, activeId);
+    const finalGroup = findGroupContainingJob(nextBoard, activeId);
+    if (!origGroup || !finalGroup) {
+      setBoard(snapshot);
+      return;
+    }
+
+    const origIndex = origGroup.jobs.findIndex((j) => j.id === activeId);
+    const finalIndex = finalGroup.jobs.findIndex((j) => j.id === activeId);
+
+    if (origGroup.id === finalGroup.id && origIndex === finalIndex) {
+      setBoard(snapshot);
+      return;
+    }
+
+    const siblings = finalGroup.jobs.filter((j) => j.id !== activeId);
+    const newPosition = calculateJobInsertPosition(siblings, finalIndex);
+
+    const optimisticWithPos: BoardDetail = {
+      ...nextBoard,
+      groups: nextBoard.groups.map((g) =>
+        g.id === finalGroup.id
+          ? {
+              ...g,
+              jobs: g.jobs.map((j) =>
+                j.id === activeId ? { ...j, groupId: finalGroup.id, position: newPosition } : j,
+              ),
+            }
+          : g,
+      ),
+    };
+
+    setBoard(optimisticWithPos);
+
+    void updateJob(activeId, {
+      groupId: finalGroup.id,
+      position: newPosition,
+    })
+      .then((res) => {
+        setBoard((current) =>
+          current
+            ? {
+                ...current,
+                groups: current.groups.map((g) => ({
+                  ...g,
+                  jobs: g.jobs.map((j) => (j.id === activeId ? res.job : j)),
+                })),
+              }
+            : current,
+        );
+      })
+      .catch((err: unknown) => {
+        setBoard(snapshot);
+        pushToast('error', getErrorMessage(err, 'Erro ao mover job. Posição revertida.'));
+      });
+  }
+
+  function handleDragCancel() {
+    if (dragSnapshotRef.current) {
+      setBoard(dragSnapshotRef.current);
+      dragSnapshotRef.current = null;
+    }
+    setActiveDragJobId(null);
+  }
+
+  // --- Selection & Bulk Actions ---
+
+  function handleToggleSelectJob(jobId: string) {
+    if (jobId.startsWith('temp-')) return;
+    setSelectedJobIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(jobId)) {
+        next.delete(jobId);
+      } else {
+        next.add(jobId);
+      }
+      return next;
+    });
+  }
+
+  function handleToggleSelectGroup(jobIds: string[], selectAll: boolean) {
+    setSelectedJobIds((prev) => {
+      const next = new Set(prev);
+      for (const id of jobIds) {
+        if (id.startsWith('temp-')) continue;
+        if (selectAll) {
+          next.add(id);
+        } else {
+          next.delete(id);
+        }
+      }
+      return next;
+    });
+  }
+
+  async function executeBulkAction(
+    buildBody: (jobIds: string[]) => BulkJobsBody,
+    applyOptimistic: (prev: BoardDetail, idsSet: Set<string>) => BoardDetail,
+    errorFallback: string,
+  ) {
+    if (!board || selectedJobIds.size === 0 || isBulkSubmitting) return;
+
+    const jobIds = Array.from(selectedJobIds).filter((id) => !id.startsWith('temp-'));
+    if (jobIds.length === 0) {
+      setSelectedJobIds(new Set());
+      return;
+    }
+
+    const idsSet = new Set(jobIds);
+    const snapshot = board;
+    const prevSelected = new Set(selectedJobIds);
+
+    const optimistic = applyOptimistic(board, idsSet);
+    setBoard(optimistic);
+    syncSidebarSummary(optimistic);
+    setIsBulkSubmitting(true);
+
+    try {
+      const body = buildBody(jobIds);
+      await bulkUpdateJobs(body);
+      setSelectedJobIds(new Set());
+
+      if (body.action === 'delete') {
+        setExpandedJobIds((prev) => {
+          const next = new Set(prev);
+          for (const id of idsSet) next.delete(id);
+          return next;
+        });
+        if (openJobId && idsSet.has(openJobId)) {
+          setOpenJobId(null);
+        }
+      }
+    } catch (err: unknown) {
+      setBoard(snapshot);
+      syncSidebarSummary(snapshot);
+      setSelectedJobIds(prevSelected);
+      pushToast('error', getErrorMessage(err, errorFallback));
+    } finally {
+      setIsBulkSubmitting(false);
+    }
+  }
+
+  function handleBulkStatus(status: JobStatus) {
+    void executeBulkAction(
+      (jobIds) => ({ jobIds, action: 'updateStatus', status }),
+      (prev, idsSet) => ({
+        ...prev,
+        groups: prev.groups.map((g) => ({
+          ...g,
+          jobs: g.jobs.map((j) => (idsSet.has(j.id) ? { ...j, status } : j)),
+        })),
+      }),
+      'Erro ao atualizar status dos jobs selecionados.',
+    );
+  }
+
+  function handleBulkPriority(priority: JobPriority) {
+    void executeBulkAction(
+      (jobIds) => ({ jobIds, action: 'updatePriority', priority }),
+      (prev, idsSet) => ({
+        ...prev,
+        groups: prev.groups.map((g) => ({
+          ...g,
+          jobs: g.jobs.map((j) => (idsSet.has(j.id) ? { ...j, priority } : j)),
+        })),
+      }),
+      'Erro ao atualizar prioridade dos jobs selecionados.',
+    );
+  }
+
+  function handleBulkAssignee(user: BoardUserSummary | null) {
+    const assigneeId = user ? user.id : null;
+    void executeBulkAction(
+      (jobIds) => ({ jobIds, action: 'updateAssignee', assigneeId }),
+      (prev, idsSet) => ({
+        ...prev,
+        groups: prev.groups.map((g) => ({
+          ...g,
+          jobs: g.jobs.map((j) => (idsSet.has(j.id) ? { ...j, assigneeId, assignee: user } : j)),
+        })),
+      }),
+      'Erro ao atribuir responsável aos jobs selecionados.',
+    );
+  }
+
+  function handleBulkMoveToGroup(targetGroupId: string) {
+    void executeBulkAction(
+      (jobIds) => ({ jobIds, action: 'moveToGroup', groupId: targetGroupId }),
+      (prev, idsSet) => {
+        const movedJobs: JobItem[] = [];
+        for (const g of prev.groups) {
+          if (g.id === targetGroupId) continue;
+          for (const j of g.jobs) {
+            if (idsSet.has(j.id)) {
+              movedJobs.push({ ...j, groupId: targetGroupId });
+            }
+          }
+        }
+        return {
+          ...prev,
+          groups: prev.groups.map((g) => {
+            if (g.id === targetGroupId) {
+              return { ...g, jobs: sortJobsByPosition([...g.jobs, ...movedJobs]) };
+            }
+            return { ...g, jobs: g.jobs.filter((j) => !idsSet.has(j.id)) };
+          }),
+        };
+      },
+      'Erro ao mover os jobs selecionados.',
+    );
+  }
+
+  function handleConfirmBulkDelete() {
+    setIsBulkDeleteConfirmOpen(false);
+    void executeBulkAction(
+      (jobIds) => ({ jobIds, action: 'delete' }),
+      (prev, idsSet) => ({
+        ...prev,
+        groups: prev.groups.map((g) => ({
+          ...g,
+          jobs: g.jobs.filter((j) => !idsSet.has(j.id)),
+        })),
+      }),
+      'Erro ao excluir os jobs selecionados.',
     );
   }
 
@@ -667,9 +1234,11 @@ export function BoardPage({
   }
 
   const filtersActive = hasActiveFilters(filters);
+  const isDndEnabled = groupBy === 'group';
+  const selectedCount = selectedJobIds.size;
 
   return (
-    <div className="mx-auto max-w-[1600px] space-y-6">
+    <div className={`mx-auto max-w-[1600px] space-y-6 ${selectedCount > 0 ? 'pb-24' : ''}`}>
       <BoardHeader
         board={board}
         users={users}
@@ -740,54 +1309,137 @@ export function BoardPage({
           </button>
         </div>
       ) : (
-        <div className="space-y-6">
-          {sections.map((section, index) => (
-            <BoardGroupSection
-              key={section.id}
-              section={section}
-              users={users}
-              expandedJobIds={expandedJobIds}
-              quickAddInputRef={
-                index === 0 && section.isRealGroup
-                  ? (el) => {
-                      firstQuickAddInputRef.current = el;
-                    }
-                  : undefined
-              }
-              onToggleCollapse={handleToggleCollapseSection}
-              onUpdateGroup={handleUpdateGroup}
-              onRequestDeleteGroup={(id, name, jobsCount) => {
-                setGroupToDelete({ id, name, jobsCount });
-              }}
-              onCreateJob={handleCreateJob}
-              onToggleExpandJob={handleToggleExpandJob}
-              onUpdateJob={handleUpdateJob}
-              onRequestDeleteJob={(job) => {
-                setJobToDelete(job);
-              }}
-              onOpenJobDetails={handleOpenJobDetails}
-              onCreateStep={handleCreateStep}
-              onUpdateStep={handleUpdateStep}
-              onDeleteStep={handleDeleteStep}
-            />
-          ))}
-        </div>
+        <DndContext
+          sensors={sensors}
+          collisionDetection={collisionDetectionStrategy}
+          onDragStart={handleDragStart}
+          onDragOver={handleDragOver}
+          onDragEnd={handleDragEnd}
+          onDragCancel={handleDragCancel}
+        >
+          <div className="space-y-6">
+            {sections.map((section, index) => (
+              <BoardGroupSection
+                key={section.id}
+                section={section}
+                users={users}
+                expandedJobIds={expandedJobIds}
+                selectedJobIds={selectedJobIds}
+                isDndEnabled={isDndEnabled}
+                quickAddInputRef={
+                  index === 0 && section.isRealGroup
+                    ? (el) => {
+                        firstQuickAddInputRef.current = el;
+                      }
+                    : undefined
+                }
+                onToggleCollapse={handleToggleCollapseSection}
+                onUpdateGroup={handleUpdateGroup}
+                onRequestDeleteGroup={(id, name, jobsCount) => {
+                  setGroupToDelete({ id, name, jobsCount });
+                }}
+                onCreateJob={handleCreateJob}
+                onToggleExpandJob={handleToggleExpandJob}
+                onToggleSelectJob={handleToggleSelectJob}
+                onToggleSelectGroup={handleToggleSelectGroup}
+                onUpdateJob={handleUpdateJob}
+                onRequestDeleteJob={(job) => {
+                  setJobToDelete(job);
+                }}
+                onOpenJobDetails={handleOpenJobDetails}
+                onCreateStep={handleCreateStep}
+                onUpdateStep={handleUpdateStep}
+                onDeleteStep={handleDeleteStep}
+              />
+            ))}
+          </div>
+
+          <DragOverlay dropAnimation={null}>
+            {activeDragContext ? (
+              <JobDragOverlay
+                job={activeDragContext.job}
+                groupColor={activeDragContext.groupColor}
+              />
+            ) : null}
+          </DragOverlay>
+        </DndContext>
       )}
+
+      {/* Job Details Drawer */}
+      <JobDetailsDrawer
+        job={openJobContext?.job ?? null}
+        group={openJobContext?.group ?? null}
+        users={users}
+        isModalBlockingEscape={jobToDelete !== null || isBulkDeleteConfirmOpen}
+        onClose={() => {
+          setOpenJobId(null);
+        }}
+        onUpdateJob={handleUpdateJob}
+        onSaveDescription={handleSaveJobDescription}
+        onRequestDeleteJob={(job) => {
+          setJobToDelete(job);
+        }}
+        onCreateStep={handleCreateStep}
+        onUpdateStep={handleUpdateStep}
+        onDeleteStep={handleDeleteStep}
+        onSyncUpdatesCount={handleSyncUpdatesCount}
+        onToast={pushToast}
+      />
+
+      {/* Floating Bulk Actions Bar */}
+      <BulkActionsBar
+        selectedCount={selectedCount}
+        groups={bulkTargetGroups}
+        users={users}
+        isSubmitting={isBulkSubmitting}
+        onClearSelection={() => {
+          setSelectedJobIds(new Set());
+        }}
+        onBulkStatus={handleBulkStatus}
+        onBulkPriority={handleBulkPriority}
+        onBulkAssignee={handleBulkAssignee}
+        onBulkMoveToGroup={handleBulkMoveToGroup}
+        onRequestBulkDelete={() => {
+          setIsBulkDeleteConfirmOpen(true);
+        }}
+      />
 
       {/* Delete Job Confirmation */}
       <ConfirmModal
         isOpen={jobToDelete !== null}
         title={jobToDelete ? `Excluir job "${jobToDelete.title}"?` : 'Excluir job'}
         description={
-          <p>
-            Esta ação removerá o job e todas as suas subetapas e comentários permanentemente.
-          </p>
+          <p>Esta ação removerá o job e todas as suas subetapas e comentários permanentemente.</p>
         }
         confirmLabel="Excluir job"
         variant="danger"
         onConfirm={handleConfirmDeleteJob}
         onClose={() => {
           setJobToDelete(null);
+        }}
+      />
+
+      {/* Bulk Delete Jobs Confirmation */}
+      <ConfirmModal
+        isOpen={isBulkDeleteConfirmOpen}
+        title={`Excluir ${String(selectedCount)} ${selectedCount === 1 ? 'job selecionado' : 'jobs selecionados'}?`}
+        description={
+          <p>
+            Esta ação removerá{' '}
+            <strong className="text-[#F3F4F6]">
+              {selectedCount} {selectedCount === 1 ? 'job' : 'jobs'}
+            </strong>{' '}
+            e todas as suas subetapas e comentários permanentemente.
+          </p>
+        }
+        confirmLabel={
+          selectedCount === 1 ? 'Excluir 1 job' : `Excluir ${String(selectedCount)} jobs`
+        }
+        variant="danger"
+        isLoading={isBulkSubmitting}
+        onConfirm={handleConfirmBulkDelete}
+        onClose={() => {
+          setIsBulkDeleteConfirmOpen(false);
         }}
       />
 
@@ -800,8 +1452,7 @@ export function BoardPage({
             <p>
               Este grupo contém{' '}
               <strong className="text-[#F3F4F6]">
-                {groupToDelete.jobsCount}{' '}
-                {groupToDelete.jobsCount === 1 ? 'job' : 'jobs'}
+                {groupToDelete.jobsCount} {groupToDelete.jobsCount === 1 ? 'job' : 'jobs'}
               </strong>
               . Ao excluir o grupo, todos os jobs dentro dele também serão removidos.
             </p>

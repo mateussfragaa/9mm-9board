@@ -289,3 +289,103 @@ export function getContrastingTextColor(hexColor: string): string {
   const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
   return luminance > 0.68 ? '#0E1012' : '#FFFFFF';
 }
+
+export function formatAbsoluteDateTime(isoString: string): string {
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return '';
+  const day = String(date.getDate()).padStart(2, '0');
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const year = String(date.getFullYear());
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  return `${day}/${month}/${year} às ${hours}:${minutes}`;
+}
+
+export function formatRelativeDateTime(isoString: string): string {
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return '';
+
+  const now = new Date();
+  const diffMs = now.getTime() - date.getTime();
+  const diffSec = Math.floor(diffMs / 1000);
+
+  if (diffSec < 45) return 'agora mesmo';
+
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) {
+    return `há ${String(diffMin)} min`;
+  }
+
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  const timeStr = `${hours}:${minutes}`;
+
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const dateStart = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const dayDiff = Math.round((todayStart - dateStart) / 86_400_000);
+
+  if (dayDiff === 0) {
+    const diffHours = Math.floor(diffMin / 60);
+    if (diffHours < 6) {
+      return `há ${String(diffHours)} h`;
+    }
+    return `hoje às ${timeStr}`;
+  }
+
+  if (dayDiff === 1) {
+    return `ontem às ${timeStr}`;
+  }
+
+  if (dayDiff > 1 && dayDiff < 7) {
+    return `há ${String(dayDiff)} dias às ${timeStr}`;
+  }
+
+  const day = String(date.getDate()).padStart(2, '0');
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  if (date.getFullYear() === now.getFullYear()) {
+    return `${day}/${month} às ${timeStr}`;
+  }
+
+  return `${day}/${month}/${String(date.getFullYear())} às ${timeStr}`;
+}
+
+/**
+ * Calculates a fractional position for inserting a job at `targetIndex` within `siblings`
+ * (an ordered list of jobs excluding the moved job).
+ */
+export function calculateJobInsertPosition(
+  siblings: ReadonlyArray<{ position: number }>,
+  targetIndex: number,
+): number {
+  if (siblings.length === 0) {
+    return 0;
+  }
+
+  const clampedIndex = Math.max(0, Math.min(targetIndex, siblings.length));
+
+  if (clampedIndex === 0) {
+    const first = siblings[0];
+    return first ? first.position - 1000 : 0;
+  }
+
+  if (clampedIndex >= siblings.length) {
+    const last = siblings[siblings.length - 1];
+    return last ? last.position + 1000 : 0;
+  }
+
+  const prev = siblings[clampedIndex - 1];
+  const next = siblings[clampedIndex];
+  if (!prev || !next) {
+    return 0;
+  }
+
+  return (prev.position + next.position) / 2;
+}
+
+export function sortJobsByPosition<T extends { position: number; createdAt: string }>(
+  jobs: ReadonlyArray<T>,
+): T[] {
+  return [...jobs].sort(
+    (a, b) => a.position - b.position || a.createdAt.localeCompare(b.createdAt),
+  );
+}
