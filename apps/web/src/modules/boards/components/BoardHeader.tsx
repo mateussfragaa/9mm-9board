@@ -24,18 +24,22 @@ import {
   GROUP_PALETTE_COLORS,
   hasActiveFilters,
   type BoardFiltersState,
+  type BoardViewKey,
   type GroupByMode,
 } from '../board.utils';
+import { BoardViewTabs } from './BoardViewTabs';
 import { FloatingPopover } from './FloatingPopover';
 import { UserAvatar } from './UserAvatar';
 
 interface BoardHeaderProps {
   board: BoardDetail;
   users: BoardUserSummary[];
+  activeView: BoardViewKey;
   filters: BoardFiltersState;
   groupBy: GroupByMode;
   totalJobsCount: number;
   filteredJobsCount: number;
+  onChangeView: (nextView: BoardViewKey) => void;
   onUpdateBoard: (patch: { name?: string; description?: string | null }) => void;
   onFiltersChange: (nextFilters: BoardFiltersState) => void;
   onGroupByChange: (nextMode: GroupByMode) => void;
@@ -52,10 +56,12 @@ const GROUP_BY_OPTIONS: Array<{ value: GroupByMode; label: string }> = [
 export function BoardHeader({
   board,
   users,
+  activeView,
   filters,
   groupBy,
   totalJobsCount,
   filteredJobsCount,
+  onChangeView,
   onUpdateBoard,
   onFiltersChange,
   onGroupByChange,
@@ -253,7 +259,10 @@ export function BoardHeader({
         </div>
       </div>
 
-      {/* Toolbar: Search, Filters, Group By, + Novo Grupo */}
+      {/* View Switcher (Monday-style tabs) */}
+      <BoardViewTabs activeView={activeView} onChangeView={onChangeView} />
+
+      {/* Toolbar: Search, Filters, Group By (Table only), + Novo Grupo */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
           {/* Instant Search */}
@@ -558,60 +567,64 @@ export function BoardHeader({
         </div>
 
         <div className="flex items-center gap-2">
-          {/* Group By Selector */}
-          <button
-            ref={groupByBtnRef}
-            type="button"
-            onClick={() => {
-              setOpenMenu((prev) => (prev === 'groupBy' ? null : 'groupBy'));
-            }}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-              groupBy !== 'group'
-                ? 'border-[#FACC15]/50 bg-[#FACC15]/10 text-[#FACC15]'
-                : 'border-[#26292E] bg-[#16181A] text-[#D1D5DB] hover:border-[#3A3F47]'
-            }`}
-          >
-            <Layers className="h-3.5 w-3.5" />
-            <span>Agrupar por: {activeGroupByLabel}</span>
-            <ChevronDown className="h-3 w-3 opacity-70" />
-          </button>
+          {/* Group By Selector (hidden in Kanban, which always groups by Status) */}
+          {activeView === 'table' && (
+            <>
+              <button
+                ref={groupByBtnRef}
+                type="button"
+                onClick={() => {
+                  setOpenMenu((prev) => (prev === 'groupBy' ? null : 'groupBy'));
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                  groupBy !== 'group'
+                    ? 'border-[#FACC15]/50 bg-[#FACC15]/10 text-[#FACC15]'
+                    : 'border-[#26292E] bg-[#16181A] text-[#D1D5DB] hover:border-[#3A3F47]'
+                }`}
+              >
+                <Layers className="h-3.5 w-3.5" />
+                <span>Agrupar por: {activeGroupByLabel}</span>
+                <ChevronDown className="h-3 w-3 opacity-70" />
+              </button>
 
-          <FloatingPopover
-            isOpen={openMenu === 'groupBy'}
-            anchorRef={groupByBtnRef}
-            onClose={() => {
-              setOpenMenu(null);
-            }}
-            align="end"
-            minWidth={204}
-          >
-            <div className="space-y-0.5 p-1">
-              <p className="px-2 py-1 text-[10px] font-semibold tracking-[0.08em] text-[#6B7280] uppercase">
-                Agrupar visualização
-              </p>
-              {GROUP_BY_OPTIONS.map((opt) => {
-                const active = groupBy === opt.value;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => {
-                      onGroupByChange(opt.value);
-                      setOpenMenu(null);
-                    }}
-                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs ${
-                      active
-                        ? 'bg-[#1D2024] font-semibold text-[#F3F4F6]'
-                        : 'text-[#D1D5DB] hover:bg-[#1D2024]/70'
-                    }`}
-                  >
-                    <span>{opt.label}</span>
-                    {active && <Check className="h-3.5 w-3.5 text-[#FACC15]" />}
-                  </button>
-                );
-              })}
-            </div>
-          </FloatingPopover>
+              <FloatingPopover
+                isOpen={openMenu === 'groupBy'}
+                anchorRef={groupByBtnRef}
+                onClose={() => {
+                  setOpenMenu(null);
+                }}
+                align="end"
+                minWidth={204}
+              >
+                <div className="space-y-0.5 p-1">
+                  <p className="px-2 py-1 text-[10px] font-semibold tracking-[0.08em] text-[#6B7280] uppercase">
+                    Agrupar visualização
+                  </p>
+                  {GROUP_BY_OPTIONS.map((opt) => {
+                    const active = groupBy === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => {
+                          onGroupByChange(opt.value);
+                          setOpenMenu(null);
+                        }}
+                        className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs ${
+                          active
+                            ? 'bg-[#1D2024] font-semibold text-[#F3F4F6]'
+                            : 'text-[#D1D5DB] hover:bg-[#1D2024]/70'
+                        }`}
+                      >
+                        <span>{opt.label}</span>
+                        {active && <Check className="h-3.5 w-3.5 text-[#FACC15]" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </FloatingPopover>
+            </>
+          )}
 
           {/* + Novo Grupo */}
           <button

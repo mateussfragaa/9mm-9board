@@ -35,6 +35,7 @@ import {
   INITIAL_BOARD_FILTERS,
   sortJobsByPosition,
   type BoardFiltersState,
+  type BoardViewKey,
   type GroupByMode,
   type TableSectionView,
 } from './board.utils';
@@ -54,6 +55,7 @@ import {
 } from './boards.api';
 import { BoardGroupSection } from './components/BoardGroupSection';
 import { BoardHeader } from './components/BoardHeader';
+import { BoardKanbanView, type KanbanMoveCommitPayload } from './components/BoardKanbanView';
 import { BulkActionsBar } from './components/BulkActionsBar';
 import { JobDetailsDrawer } from './components/JobDetailsDrawer';
 import { JobDragOverlay, type JobUpdatePatch, type StepUpdatePatch } from './components/JobRow';
@@ -62,7 +64,9 @@ import { ToastList, type BoardToastItem } from './components/ToastList';
 interface BoardPageProps {
   boardId: string;
   users: BoardUserSummary[];
+  activeView: BoardViewKey;
   focusQuickAddSignal: number;
+  onChangeView: (view: BoardViewKey) => void;
   onBoardSummaryUpdated: (board: BoardSummary) => void;
   onFallbackToFirstBoard?: () => void;
 }
@@ -89,7 +93,9 @@ function findGroupContainingJob(board: BoardDetail, jobId: string) {
 export function BoardPage({
   boardId,
   users,
+  activeView,
   focusQuickAddSignal,
+  onChangeView,
   onBoardSummaryUpdated,
   onFallbackToFirstBoard,
 }: BoardPageProps) {
@@ -124,6 +130,7 @@ export function BoardPage({
 
   const firstQuickAddInputRef = useRef<HTMLInputElement | null>(null);
   const lastHandledQuickAddSignalRef = useRef(0);
+  const [kanbanQuickAddSignal, setKanbanQuickAddSignal] = useState(0);
 
   const sensors = useSensors(
     useSensor(PointerSensor, {
@@ -197,7 +204,14 @@ export function BoardPage({
     void fetchBoard();
   }, [fetchBoard]);
 
-  // Focus first group's quick-add input when triggered from Topbar / Sidebar "+"
+  // Clear table row selection when switching away from Table view
+  useEffect(() => {
+    if (activeView !== 'table') {
+      setSelectedJobIds(new Set());
+    }
+  }, [activeView]);
+
+  // Focus first group's quick-add input (Table) or first column quick-add (Kanban) when triggered from Topbar / Sidebar "+"
   useEffect(() => {
     if (
       focusQuickAddSignal === 0 ||
@@ -208,13 +222,19 @@ export function BoardPage({
     }
     lastHandledQuickAddSignalRef.current = focusQuickAddSignal;
 
-    if (groupBy !== 'group') {
-      setGroupBy('group');
-    }
     const firstGroup = board.groups[0];
     if (!firstGroup) {
       pushToast('error', 'Crie um grupo antes de adicionar o primeiro job.');
       return;
+    }
+
+    if (activeView === 'kanban') {
+      setKanbanQuickAddSignal((prev) => prev + 1);
+      return;
+    }
+
+    if (groupBy !== 'group') {
+      setGroupBy('group');
     }
     if (firstGroup.isCollapsed) {
       setBoard((prev) =>
@@ -231,7 +251,7 @@ export function BoardPage({
       firstQuickAddInputRef.current?.focus();
       firstQuickAddInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }, 50);
-  }, [focusQuickAddSignal, board, groupBy, pushToast]);
+  }, [focusQuickAddSignal, board, activeView, groupBy, pushToast]);
 
   const sections = useMemo(() => {
     if (!board) return [];
@@ -452,7 +472,11 @@ export function BoardPage({
 
   // --- Job Actions (Optimistic + Rollback) ---
 
-  function handleCreateJob(groupId: string, title: string) {
+  function createJobInGroup(
+    groupId: string,
+    title: string,
+    options?: { status?: JobStatus; position?: number },
+  ) {
     if (!board) return;
     const targetGroup = board.groups.find((g) => g.id === groupId);
     if (!targetGroup) return;
@@ -461,18 +485,21 @@ export function BoardPage({
     const tempId = `temp-job-${String(Date.now())}-${Math.random().toString(36).slice(2, 6)}`;
     const nowIso = new Date().toISOString();
     const normalizedGroupName = targetGroup.name.toLowerCase();
-    const inferredStatus = normalizedGroupName.includes('produ')
-      ? 'IN_PROGRESS'
-      : normalizedGroupName.includes('revis')
-        ? 'IN_REVIEW'
-        : normalizedGroupName.includes('conclu')
-          ? 'DONE'
-          : 'BACKLOG';
+    const inferredStatus: JobStatus =
+      options?.status ??
+      (normalizedGroupName.includes('produ')
+        ? 'IN_PROGRESS'
+        : normalizedGroupName.includes('revis')
+          ? 'IN_REVIEW'
+          : normalizedGroupName.includes('conclu')
+            ? 'DONE'
+            : 'BACKLOG');
 
     const maxPos = targetGroup.jobs.reduce(
       (max, job) => (job.position > max ? job.position : max),
       -1,
     );
+    const nextPosition = options?.position ?? maxPos + 1;
 
     const optimisticJob: JobItem = {
       id: tempId,
@@ -488,7 +515,7 @@ export function BoardPage({
       sector: null,
       startDate: null,
       dueDate: null,
-      position: maxPos + 1,
+      position: nextPosition,
       createdById: board.createdById,
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -505,7 +532,13 @@ export function BoardPage({
     setBoard(optimistic);
     syncSidebarSummary(optimistic);
 
-    void createJob(board.id, { title, groupId, priority: 'MEDIUM' })
+    void createJob(board.id, {
+      title,
+      groupId,
+      priority: 'MEDIUM',
+      ...(options?.status !== undefined ? { status: options.status } : {}),
+      ...(options?.position !== undefined ? { position: options.position } : {}),
+    })
       .then((res) => {
         setBoard((current) => {
           if (!current) return current;
@@ -525,6 +558,64 @@ export function BoardPage({
         setBoard(snapshot);
         syncSidebarSummary(snapshot);
         pushToast('error', getErrorMessage(err, 'Erro ao criar job. Alteração revertida.'));
+      });
+  }
+
+  function handleCreateJob(groupId: string, title: string) {
+    createJobInGroup(groupId, title);
+  }
+
+  function handleCreateJobInStatus(status: JobStatus, title: string) {
+    if (!board) return;
+    const firstGroup = board.groups[0];
+    if (!firstGroup) {
+      pushToast('error', 'Crie um grupo antes de adicionar o primeiro job.');
+      return;
+    }
+    let maxPosInStatus: number | null = null;
+    for (const group of board.groups) {
+      for (const job of group.jobs) {
+        if (job.status === status && (maxPosInStatus === null || job.position > maxPosInStatus)) {
+          maxPosInStatus = job.position;
+        }
+      }
+    }
+    const nextPosition = maxPosInStatus === null ? 0 : maxPosInStatus + 1000;
+    createJobInGroup(firstGroup.id, title, { status, position: nextPosition });
+  }
+
+  function handleCommitKanbanMove(payload: KanbanMoveCommitPayload) {
+    setBoard(payload.nextBoard);
+
+    const requests = [
+      updateJob(payload.movedJobId, {
+        status: payload.nextStatus,
+        position: payload.nextPosition,
+      }),
+      ...payload.extraPositionUpdates.map((u) => updateJob(u.jobId, { position: u.position })),
+    ];
+
+    void Promise.all(requests)
+      .then((results) => {
+        const updatedById = new Map(results.map((res) => [res.job.id, res.job]));
+        setBoard((current) =>
+          current
+            ? {
+                ...current,
+                groups: current.groups.map((g) => ({
+                  ...g,
+                  jobs: g.jobs.map((j) => updatedById.get(j.id) ?? j),
+                })),
+              }
+            : current,
+        );
+      })
+      .catch((err: unknown) => {
+        setBoard(payload.snapshot);
+        pushToast(
+          'error',
+          getErrorMessage(err, 'Erro ao mover job no Kanban. Alteração revertida.'),
+        );
       });
   }
 
@@ -1235,17 +1326,19 @@ export function BoardPage({
 
   const filtersActive = hasActiveFilters(filters);
   const isDndEnabled = groupBy === 'group';
-  const selectedCount = selectedJobIds.size;
+  const selectedCount = activeView === 'table' ? selectedJobIds.size : 0;
 
   return (
     <div className={`mx-auto max-w-[1600px] space-y-6 ${selectedCount > 0 ? 'pb-24' : ''}`}>
       <BoardHeader
         board={board}
         users={users}
+        activeView={activeView}
         filters={filters}
         groupBy={groupBy}
         totalJobsCount={totalJobsCount}
         filteredJobsCount={filteredJobsCount}
+        onChangeView={onChangeView}
         onUpdateBoard={handleUpdateBoard}
         onFiltersChange={setFilters}
         onGroupByChange={setGroupBy}
@@ -1272,6 +1365,21 @@ export function BoardPage({
             Criar primeiro grupo
           </button>
         </div>
+      ) : activeView === 'kanban' ? (
+        <BoardKanbanView
+          board={board}
+          filters={filters}
+          users={users}
+          quickAddSignal={kanbanQuickAddSignal}
+          onClearFilters={() => {
+            setFilters(INITIAL_BOARD_FILTERS);
+          }}
+          onUpdateJob={handleUpdateJob}
+          onCreateJobInStatus={handleCreateJobInStatus}
+          onOpenJobDetails={handleOpenJobDetails}
+          onPreviewBoardUpdate={setBoard}
+          onCommitKanbanMove={handleCommitKanbanMove}
+        />
       ) : sections.length === 0 && filtersActive ? (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-[#26292E] bg-[#16181A]/60 px-6 py-14 text-center">
           <SearchX className="h-9 w-9 text-[#6B7280]" />

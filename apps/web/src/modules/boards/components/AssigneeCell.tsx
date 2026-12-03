@@ -9,9 +9,16 @@ interface AssigneeCellProps {
   users: BoardUserSummary[];
   onChange: (user: BoardUserSummary | null) => void;
   compact?: boolean;
+  avatarOnly?: boolean;
 }
 
-export function AssigneeCell({ value, users, onChange, compact = false }: AssigneeCellProps) {
+export function AssigneeCell({
+  value,
+  users,
+  onChange,
+  compact = false,
+  avatarOnly = false,
+}: AssigneeCellProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState('');
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -37,12 +44,25 @@ export function AssigneeCell({ value, users, onChange, compact = false }: Assign
         ref={triggerRef}
         type="button"
         onClick={handleOpenToggle}
-        className={`group/cell flex w-full items-center gap-2 rounded-md text-left transition-colors hover:bg-[#1D2024] focus:ring-2 focus:ring-[#FACC15]/60 focus:outline-hidden ${
-          compact ? 'h-7 px-1.5 text-[11px]' : 'h-8 px-2 text-xs'
-        }`}
+        className={
+          avatarOnly
+            ? 'group/cell inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full transition-transform hover:scale-105 focus:ring-2 focus:ring-[#FACC15]/60 focus:outline-hidden'
+            : `group/cell flex w-full items-center gap-2 rounded-md text-left transition-colors hover:bg-[#1D2024] focus:ring-2 focus:ring-[#FACC15]/60 focus:outline-hidden ${
+                compact ? 'h-7 px-1.5 text-[11px]' : 'h-8 px-2 text-xs'
+              }`
+        }
         title={value ? `Responsável: ${value.name}` : 'Atribuir responsável'}
+        aria-label={value ? `Responsável: ${value.name}` : 'Atribuir responsável'}
       >
-        {value ? (
+        {avatarOnly ? (
+          value ? (
+            <UserAvatar id={value.id} name={value.name} avatarUrl={value.avatarUrl} size="sm" />
+          ) : (
+            <span className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-dashed border-[#3A3F47] bg-[#0E1012]/80 text-[#6B7280] transition-colors group-hover/cell:border-[#FACC15]/60 group-hover/cell:text-[#FACC15]">
+              <UserPlus className="h-3 w-3" />
+            </span>
+          )
+        ) : value ? (
           <>
             <UserAvatar
               id={value.id}
@@ -72,7 +92,7 @@ export function AssigneeCell({ value, users, onChange, compact = false }: Assign
         onClose={() => {
           setIsOpen(false);
         }}
-        align="start"
+        align={avatarOnly ? 'end' : 'start'}
         minWidth={248}
       >
         <div className="space-y-1.5 p-1">

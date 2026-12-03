@@ -3,6 +3,7 @@ import {
   JOB_STATUS_META,
   JOB_STATUSES,
   type BoardDetail,
+  type BoardView,
   type JobItem,
   type JobPriority,
   type JobStatus,
@@ -382,10 +383,160 @@ export function calculateJobInsertPosition(
   return (prev.position + next.position) / 2;
 }
 
+export type BoardViewKey = 'table' | 'kanban' | 'dashboard' | 'float';
+
+export function parseBoardViewFromSearch(search: string): BoardViewKey {
+  const params = new URLSearchParams(search);
+  const raw = params.get('view');
+  if (raw === 'kanban') return 'kanban';
+  if (raw === 'table') return 'table';
+  return 'table';
+}
+
+export function boardViewKeyToShellView(key: BoardViewKey): BoardView {
+  switch (key) {
+    case 'kanban':
+      return 'Kanban';
+    case 'dashboard':
+      return 'Dashboard';
+    case 'float':
+      return 'Float';
+    case 'table':
+    default:
+      return 'Tabela';
+  }
+}
+
+export function shellViewToBoardViewKey(view: BoardView): BoardViewKey {
+  switch (view) {
+    case 'Kanban':
+      return 'kanban';
+    case 'Dashboard':
+      return 'dashboard';
+    case 'Float':
+      return 'float';
+    case 'Tabela':
+    default:
+      return 'table';
+  }
+}
+
+export interface KanbanGroupInfo {
+  id: string;
+  name: string;
+  color: string;
+}
+
+export interface KanbanCardItem {
+  job: JobItem;
+  group: KanbanGroupInfo;
+}
+
+export interface KanbanColumnView {
+  status: JobStatus;
+  label: string;
+  color: string;
+  items: KanbanCardItem[];
+}
+
+export function buildKanbanColumns(
+  board: BoardDetail,
+  filters: BoardFiltersState,
+): KanbanColumnView[] {
+  const buckets = new Map<JobStatus, KanbanCardItem[]>();
+  for (const status of JOB_STATUSES) {
+    buckets.set(status, []);
+  }
+
+  for (const group of board.groups) {
+    const groupInfo: KanbanGroupInfo = {
+      id: group.id,
+      name: group.name,
+      color: group.color,
+    };
+    for (const job of group.jobs) {
+      if (!matchesJobFilters(job, filters)) continue;
+      const list = buckets.get(job.status);
+      if (list) {
+        list.push({ job, group: groupInfo });
+      }
+    }
+  }
+
+  return JOB_STATUSES.map((status) => {
+    const meta = JOB_STATUS_META[status];
+    const items = buckets.get(status) ?? [];
+    items.sort(
+      (a, b) => a.job.position - b.job.position || a.job.createdAt.localeCompare(b.job.createdAt),
+    );
+    return {
+      status,
+      label: meta.label,
+      color: meta.color,
+      items,
+    };
+  });
+}
+
 export function sortJobsByPosition<T extends { position: number; createdAt: string }>(
   jobs: ReadonlyArray<T>,
 ): T[] {
   return [...jobs].sort(
     (a, b) => a.position - b.position || a.createdAt.localeCompare(b.createdAt),
   );
+}
+
+/**
+ * Computes the target position for `movedJobId` inserted at `targetIndex` among `siblings`.
+ * Falls back to spacing out tied neighbors only when two adjacent siblings share identical positions
+ * (for example, jobs originally created in different groups with position = 0).
+ */
+export function computeKanbanPositionPlacement(
+  siblings: ReadonlyArray<{ id: string; position: number }>,
+  targetIndex: number,
+): {
+  position: number;
+  extraUpdates: Array<{ jobId: string; position: number }>;
+} {
+  if (siblings.length === 0) {
+    return { position: 0, extraUpdates: [] };
+  }
+
+  const clampedIndex = Math.max(0, Math.min(targetIndex, siblings.length));
+  const prev = clampedIndex > 0 ? siblings[clampedIndex - 1] : undefined;
+  const next = clampedIndex < siblings.length ? siblings[clampedIndex] : undefined;
+
+  if (!prev && next) {
+    return { position: next.position - 1000, extraUpdates: [] };
+  }
+
+  if (prev && !next) {
+    return { position: prev.position + 1000, extraUpdates: [] };
+  }
+
+  if (prev && next && next.position - prev.position > 0.001) {
+    return { position: (prev.position + next.position) / 2, extraUpdates: [] };
+  }
+
+  // Tie-breaker: re-space ordered list (siblings + moved item at clampedIndex) cleanly by 1000.
+  const extraUpdates: Array<{ jobId: string; position: number }> = [];
+  let movedPosition = clampedIndex * 1000;
+  let slot = 0;
+
+  for (let i = 0; i <= siblings.length; i += 1) {
+    if (i === clampedIndex) {
+      movedPosition = slot * 1000;
+      slot += 1;
+    }
+    const sibling = siblings[i];
+    if (sibling) {
+      const targetPos = slot * 1000;
+      if (sibling.position !== targetPos) {
+        extraUpdates.push({ jobId: sibling.id, position: targetPos });
+      }
+      slot += 1;
+    }
+  }
+
+  return { position: movedPosition, extraUpdates };
 }
