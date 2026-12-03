@@ -51,12 +51,26 @@ export function registerAuthRoutes(app: FastifyInstance, env: Env): void {
   });
 
   app.get('/auth/slack/callback', async (request, reply) => {
+    const sendCallbackError = async (statusCode: number, code: string, message: string) => {
+      const accept = request.headers.accept ?? '';
+      const prefersJson = accept.includes('application/json') && !accept.includes('text/html');
+
+      if (!prefersJson) {
+        const redirectUrl = new URL(env.WEB_APP_URL);
+        redirectUrl.searchParams.set('error', code);
+        redirectUrl.searchParams.set('message', message);
+        return await reply.redirect(redirectUrl.toString());
+      }
+
+      return await reply.status(statusCode).send({
+        error: code,
+        message,
+      });
+    };
+
     const parsedQuery = SlackCallbackQuerySchema.safeParse(request.query);
     if (!parsedQuery.success) {
-      return await reply.status(400).send({
-        error: 'BAD_REQUEST',
-        message: 'Parâmetros de callback inválidos.',
-      });
+      return await sendCallbackError(400, 'BAD_REQUEST', 'Parâmetros de callback inválidos.');
     }
 
     const { code, state, error: oauthError } = parsedQuery.data;
@@ -65,17 +79,19 @@ export function registerAuthRoutes(app: FastifyInstance, env: Env): void {
     reply.clearCookie(OAUTH_STATE_COOKIE_NAME, { path: '/auth/slack' });
 
     if (oauthError) {
-      return await reply.status(401).send({
-        error: 'OAUTH_DENIED',
-        message: `Autenticação cancelada ou negada pelo Slack (${oauthError}).`,
-      });
+      return await sendCallbackError(
+        401,
+        'OAUTH_DENIED',
+        `Autenticação cancelada ou negada pelo Slack (${oauthError}).`,
+      );
     }
 
     if (!code || !state || !expectedState || !safeCompareStrings(state, expectedState)) {
-      return await reply.status(401).send({
-        error: 'INVALID_OAUTH_STATE',
-        message: 'State OAuth inválido ou expirado.',
-      });
+      return await sendCallbackError(
+        401,
+        'INVALID_OAUTH_STATE',
+        'State OAuth inválido ou expirado.',
+      );
     }
 
     try {
@@ -98,16 +114,10 @@ export function registerAuthRoutes(app: FastifyInstance, env: Env): void {
       return await reply.redirect(env.WEB_APP_URL);
     } catch (error) {
       if (error instanceof AuthForbiddenError) {
-        return await reply.status(403).send({
-          error: 'FORBIDDEN',
-          message: error.message,
-        });
+        return await sendCallbackError(403, 'FORBIDDEN', error.message);
       }
       if (error instanceof SlackOAuthError) {
-        return await reply.status(error.statusCode).send({
-          error: 'SLACK_OAUTH_ERROR',
-          message: error.message,
-        });
+        return await sendCallbackError(error.statusCode, 'SLACK_OAUTH_ERROR', error.message);
       }
       throw error;
     }

@@ -1,13 +1,57 @@
 import { BOARD_VIEWS, type BoardView } from '@9board/shared';
-import { Plus, Settings, ShieldCheck } from 'lucide-react';
+import { LogOut, Plus, Settings, ShieldCheck } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
+import { useAuth } from '../features/auth';
 
 interface AppShellProps {
   children: ReactNode;
 }
 
+function getUserInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  const first = parts[0];
+  const last = parts[parts.length - 1];
+  if (!first) {
+    return '9';
+  }
+  if (!last || parts.length === 1) {
+    return first.slice(0, 2).toUpperCase();
+  }
+  const firstChar = first[0] ?? '';
+  const lastChar = last[0] ?? '';
+  return `${firstChar}${lastChar}`.toUpperCase();
+}
+
+function RoleBadge({ role }: { role: 'ADMIN' | 'GESTOR' | 'COLABORADOR' }) {
+  if (role === 'ADMIN') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-md border border-[#FACC15]/30 bg-[#FACC15]/10 px-2.5 py-1 text-[11px] font-semibold tracking-wider text-[#FACC15]">
+        <ShieldCheck className="h-3.5 w-3.5" />
+        ADMIN
+      </span>
+    );
+  }
+
+  if (role === 'GESTOR') {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-md border border-[#3B82F6]/30 bg-[#3B82F6]/10 px-2.5 py-1 text-[11px] font-semibold tracking-wider text-[#60A5FA]">
+        GESTOR
+      </span>
+    );
+  }
+
+  return (
+    <span className="inline-flex items-center gap-1 rounded-md border border-[#26292E] bg-[#0E1012] px-2.5 py-1 text-[11px] font-medium tracking-wider text-[#9CA3AF]">
+      COLABORADOR
+    </span>
+  );
+}
+
 export function AppShell({ children }: AppShellProps) {
+  const { user, logout } = useAuth();
   const [activeView, setActiveView] = useState<BoardView>('Tabela');
+
+  const isAdmin = user?.role === 'ADMIN';
 
   return (
     <div className="flex min-h-screen bg-[#0E1012] text-[#F3F4F6]">
@@ -71,18 +115,53 @@ export function AppShell({ children }: AppShellProps) {
               Novo job
             </button>
 
-            <button
-              type="button"
-              className="inline-flex items-center gap-1.5 rounded-md border border-[#26292E] bg-[#0E1012] px-2.5 py-1.5 text-xs font-medium text-[#9CA3AF] transition-colors hover:border-[#3A3F47] hover:text-[#F3F4F6]"
-            >
-              <Settings className="h-3.5 w-3.5" />
-              Configurações
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#26292E] bg-[#0E1012] px-2.5 py-1.5 text-xs font-medium text-[#9CA3AF] transition-colors hover:border-[#3A3F47] hover:text-[#F3F4F6]"
+              >
+                <Settings className="h-3.5 w-3.5" />
+                Configurações
+              </button>
+            )}
 
-            <span className="inline-flex items-center gap-1 rounded-md border border-[#FACC15]/30 bg-[#FACC15]/10 px-2.5 py-1 text-[11px] font-semibold tracking-wider text-[#FACC15]">
-              <ShieldCheck className="h-3.5 w-3.5" />
-              ADMIN
-            </span>
+            {user && (
+              <div className="ml-2 flex items-center gap-3 border-l border-[#26292E] pl-3">
+                <RoleBadge role={user.role} />
+
+                <div className="flex items-center gap-2">
+                  {user.avatarUrl ? (
+                    <img
+                      src={user.avatarUrl}
+                      alt={user.name}
+                      className="h-7 w-7 rounded-full border border-[#26292E] object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-7 w-7 items-center justify-center rounded-full border border-[#26292E] bg-[#1D2024] text-[11px] font-semibold text-[#F3F4F6]">
+                      {getUserInitials(user.name)}
+                    </div>
+                  )}
+                  <span
+                    className="max-w-[130px] truncate text-xs font-medium text-[#F3F4F6]"
+                    title={user.name}
+                  >
+                    {user.name}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    void logout();
+                  }}
+                  title="Sair da conta"
+                  className="inline-flex items-center gap-1 rounded-md border border-[#26292E] bg-[#0E1012] px-2.5 py-1.5 text-xs font-medium text-[#9CA3AF] transition-colors hover:border-[#EF4444]/40 hover:text-[#EF4444]"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span>Sair</span>
+                </button>
+              </div>
+            )}
           </div>
         </header>
 
