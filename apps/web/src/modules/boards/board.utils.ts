@@ -1,8 +1,10 @@
 import {
+  JOB_PRIORITIES,
   JOB_PRIORITY_META,
   JOB_STATUS_META,
   JOB_STATUSES,
   type BoardDetail,
+  type BoardUserSummary,
   type BoardView,
   type JobItem,
   type JobPriority,
@@ -389,6 +391,7 @@ export function parseBoardViewFromSearch(search: string): BoardViewKey {
   const params = new URLSearchParams(search);
   const raw = params.get('view');
   if (raw === 'kanban') return 'kanban';
+  if (raw === 'dashboard') return 'dashboard';
   if (raw === 'table') return 'table';
   return 'table';
 }
@@ -539,4 +542,244 @@ export function computeKanbanPositionPlacement(
   }
 
   return { position: movedPosition, extraUpdates };
+}
+
+// --- Dashboard Aggregation Utilities ---
+
+export interface DashboardStatusMetric {
+  status: JobStatus;
+  label: string;
+  color: string;
+  count: number;
+  percentage: number;
+}
+
+export interface DashboardPriorityMetric {
+  priority: JobPriority;
+  label: string;
+  color: string;
+  count: number;
+  percentage: number;
+}
+
+export interface DashboardWorkloadRow {
+  key: string;
+  user: BoardUserSummary | null;
+  label: string;
+  total: number;
+  overdueCount: number;
+  statusCounts: Record<JobStatus, number>;
+}
+
+export interface DashboardCriticalJobItem {
+  job: JobItem;
+  group: KanbanGroupInfo;
+  dueDateKey: string;
+  daysDiff: number;
+  isOverdue: boolean;
+}
+
+export interface BoardDashboardData {
+  totalJobs: number;
+  totalGroups: number;
+  activeGroups: number;
+  doneCount: number;
+  completionPercent: number;
+  inProductionCount: number;
+  inProgressCount: number;
+  inReviewCount: number;
+  overdueCount: number;
+  statusBreakdown: DashboardStatusMetric[];
+  priorityBreakdown: DashboardPriorityMetric[];
+  workloadRows: DashboardWorkloadRow[];
+  maxWorkloadTotal: number;
+  criticalJobs: DashboardCriticalJobItem[];
+}
+
+export function getDaysDiffFromToday(dateKey: string): number {
+  const parts = dateKey.split('-');
+  const year = Number(parts[0]);
+  const month = Number(parts[1]);
+  const day = Number(parts[2]);
+  if (!year || !month || !day) return 0;
+
+  const now = new Date();
+  const todayMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const targetMs = new Date(year, month - 1, day).getTime();
+  return Math.round((targetMs - todayMs) / 86_400_000);
+}
+
+const PRIORITY_SEVERITY_ORDER: Record<JobPriority, number> = {
+  URGENT: 0,
+  HIGH: 1,
+  MEDIUM: 2,
+  LOW: 3,
+};
+
+function createEmptyStatusCounts(): Record<JobStatus, number> {
+  return {
+    BACKLOG: 0,
+    IN_PROGRESS: 0,
+    IN_REVIEW: 0,
+    WAITING_CLIENT: 0,
+    DONE: 0,
+    BLOCKED: 0,
+  };
+}
+
+export function buildBoardDashboardData(
+  board: BoardDetail,
+  filters: BoardFiltersState,
+): BoardDashboardData {
+  const statusCounts = createEmptyStatusCounts();
+  const priorityCounts: Record<JobPriority, number> = {
+    LOW: 0,
+    MEDIUM: 0,
+    HIGH: 0,
+    URGENT: 0,
+  };
+
+  const workloadByUser = new Map<string, DashboardWorkloadRow>();
+  let unassignedRow: DashboardWorkloadRow | null = null;
+
+  const criticalJobs: DashboardCriticalJobItem[] = [];
+  const todayKey = getTodayDateKey();
+
+  let totalJobs = 0;
+  let activeGroups = 0;
+  let overdueCount = 0;
+
+  for (const group of board.groups) {
+    const groupInfo: KanbanGroupInfo = {
+      id: group.id,
+      name: group.name,
+      color: group.color,
+    };
+    let groupMatchedCount = 0;
+
+    for (const job of group.jobs) {
+      if (!matchesJobFilters(job, filters)) continue;
+
+      totalJobs += 1;
+      groupMatchedCount += 1;
+      statusCounts[job.status] += 1;
+      priorityCounts[job.priority] += 1;
+
+      const dateKey = extractDateKey(job.dueDate);
+      const isOverdue = job.status !== 'DONE' && dateKey !== null && dateKey < todayKey;
+      if (isOverdue) {
+        overdueCount += 1;
+      }
+
+      if (job.status !== 'DONE' && dateKey !== null) {
+        const daysDiff = getDaysDiffFromToday(dateKey);
+        if (daysDiff <= 3) {
+          criticalJobs.push({
+            job,
+            group: groupInfo,
+            dueDateKey: dateKey,
+            daysDiff,
+            isOverdue: daysDiff < 0,
+          });
+        }
+      }
+
+      if (job.assignee) {
+        let row = workloadByUser.get(job.assignee.id);
+        if (!row) {
+          row = {
+            key: job.assignee.id,
+            user: job.assignee,
+            label: job.assignee.name,
+            total: 0,
+            overdueCount: 0,
+            statusCounts: createEmptyStatusCounts(),
+          };
+          workloadByUser.set(job.assignee.id, row);
+        }
+        row.total += 1;
+        if (isOverdue) row.overdueCount += 1;
+        row.statusCounts[job.status] += 1;
+      } else {
+        if (!unassignedRow) {
+          unassignedRow = {
+            key: 'unassigned',
+            user: null,
+            label: 'Sem responsável',
+            total: 0,
+            overdueCount: 0,
+            statusCounts: createEmptyStatusCounts(),
+          };
+        }
+        unassignedRow.total += 1;
+        if (isOverdue) unassignedRow.overdueCount += 1;
+        unassignedRow.statusCounts[job.status] += 1;
+      }
+    }
+
+    if (groupMatchedCount > 0) {
+      activeGroups += 1;
+    }
+  }
+
+  const doneCount = statusCounts.DONE;
+  const completionPercent = totalJobs > 0 ? Math.round((doneCount / totalJobs) * 100) : 0;
+  const inProgressCount = statusCounts.IN_PROGRESS;
+  const inReviewCount = statusCounts.IN_REVIEW;
+  const inProductionCount = inProgressCount + inReviewCount;
+
+  const statusBreakdown: DashboardStatusMetric[] = JOB_STATUSES.map((status) => {
+    const count = statusCounts[status];
+    const meta = JOB_STATUS_META[status];
+    return {
+      status,
+      label: meta.label,
+      color: meta.color,
+      count,
+      percentage: totalJobs > 0 ? Math.round((count / totalJobs) * 100) : 0,
+    };
+  });
+
+  const priorityOrder = [...JOB_PRIORITIES].reverse(); // URGENT -> HIGH -> MEDIUM -> LOW
+  const priorityBreakdown: DashboardPriorityMetric[] = priorityOrder.map((priority) => {
+    const count = priorityCounts[priority];
+    const meta = JOB_PRIORITY_META[priority];
+    return {
+      priority,
+      label: meta.label,
+      color: meta.color,
+      count,
+      percentage: totalJobs > 0 ? Math.round((count / totalJobs) * 100) : 0,
+    };
+  });
+
+  const assignedRows = Array.from(workloadByUser.values()).sort(
+    (a, b) => b.total - a.total || a.label.localeCompare(b.label, 'pt-BR'),
+  );
+  const workloadRows = unassignedRow ? [...assignedRows, unassignedRow] : assignedRows;
+  const maxWorkloadTotal = workloadRows.reduce((max, row) => Math.max(max, row.total), 0);
+
+  criticalJobs.sort(
+    (a, b) =>
+      a.dueDateKey.localeCompare(b.dueDateKey) ||
+      PRIORITY_SEVERITY_ORDER[a.job.priority] - PRIORITY_SEVERITY_ORDER[b.job.priority] ||
+      a.job.position - b.job.position,
+  );
+
+  return {
+    totalJobs,
+    totalGroups: board.groups.length,
+    activeGroups,
+    doneCount,
+    completionPercent,
+    inProductionCount,
+    inProgressCount,
+    inReviewCount,
+    overdueCount,
+    statusBreakdown,
+    priorityBreakdown,
+    workloadRows,
+    maxWorkloadTotal,
+    criticalJobs,
+  };
 }

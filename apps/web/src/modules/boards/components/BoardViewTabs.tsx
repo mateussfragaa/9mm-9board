@@ -26,8 +26,7 @@ const BOARD_VIEW_TABS: ReadonlyArray<BoardViewTabConfig> = [
     key: 'dashboard',
     label: 'Dashboard',
     icon: BarChart3,
-    enabled: false,
-    comingSoonLabel: 'Em breve',
+    enabled: true,
   },
   {
     key: 'float',

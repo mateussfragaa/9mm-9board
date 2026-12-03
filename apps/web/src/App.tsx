@@ -34,7 +34,7 @@ function parseLocationRoute(): AppRoute {
 }
 
 function buildBoardUrl(boardId: string, viewKey: BoardViewKey): string {
-  const safeView = viewKey === 'kanban' ? 'kanban' : 'table';
+  const safeView = viewKey === 'kanban' || viewKey === 'dashboard' ? viewKey : 'table';
   return `/boards/${encodeURIComponent(boardId)}?view=${safeView}`;
 }
 
@@ -88,9 +88,7 @@ function AppContent() {
   const [boardView, setBoardView] = useState<BoardViewKey>(() =>
     typeof window !== 'undefined' ? parseBoardViewFromSearch(window.location.search) : 'table',
   );
-  const [shellPlaceholderView, setShellPlaceholderView] = useState<'Dashboard' | 'Float' | null>(
-    null,
-  );
+  const [shellPlaceholderView, setShellPlaceholderView] = useState<'Float' | null>(null);
 
   const [boards, setBoards] = useState<BoardSummary[]>([]);
   const [isLoadingBoards, setIsLoadingBoards] = useState(false);
@@ -197,10 +195,6 @@ function AppContent() {
 
   const handleChangeBoardView = useCallback(
     (nextViewKey: BoardViewKey) => {
-      if (nextViewKey === 'dashboard') {
-        setShellPlaceholderView('Dashboard');
-        return;
-      }
       if (nextViewKey === 'float') {
         setShellPlaceholderView('Float');
         return;
@@ -223,7 +217,8 @@ function AppContent() {
 
   function handleSelectBoard(boardId: string) {
     setShellPlaceholderView(null);
-    const nextView = boardView === 'kanban' ? 'kanban' : 'table';
+    const nextView: BoardViewKey =
+      boardView === 'kanban' || boardView === 'dashboard' ? boardView : 'table';
     setBoardView(nextView);
     navigateTo(buildBoardUrl(boardId, nextView), { view: 'board', boardId });
   }

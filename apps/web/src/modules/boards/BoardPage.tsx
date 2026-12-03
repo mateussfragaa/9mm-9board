@@ -53,6 +53,7 @@ import {
   updateJob,
   updateJobStep,
 } from './boards.api';
+import { BoardDashboardView } from './components/BoardDashboardView';
 import { BoardGroupSection } from './components/BoardGroupSection';
 import { BoardHeader } from './components/BoardHeader';
 import { BoardKanbanView, type KanbanMoveCommitPayload } from './components/BoardKanbanView';
@@ -233,6 +234,10 @@ export function BoardPage({
       return;
     }
 
+    if (activeView !== 'table') {
+      onChangeView('table');
+    }
+
     if (groupBy !== 'group') {
       setGroupBy('group');
     }
@@ -250,8 +255,8 @@ export function BoardPage({
     setTimeout(() => {
       firstQuickAddInputRef.current?.focus();
       firstQuickAddInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }, 50);
-  }, [focusQuickAddSignal, board, activeView, groupBy, pushToast]);
+    }, 80);
+  }, [focusQuickAddSignal, board, activeView, groupBy, onChangeView, pushToast]);
 
   const sections = useMemo(() => {
     if (!board) return [];
@@ -1365,6 +1370,15 @@ export function BoardPage({
             Criar primeiro grupo
           </button>
         </div>
+      ) : activeView === 'dashboard' ? (
+        <BoardDashboardView
+          board={board}
+          filters={filters}
+          onClearFilters={() => {
+            setFilters(INITIAL_BOARD_FILTERS);
+          }}
+          onOpenJobDetails={handleOpenJobDetails}
+        />
       ) : activeView === 'kanban' ? (
         <BoardKanbanView
           board={board}
