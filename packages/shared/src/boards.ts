@@ -92,7 +92,10 @@ const optionalTrimmedString = z.preprocess(
   z.string().trim().min(1).optional(),
 );
 
-const nullableIsoDatetime = z.string().datetime({ message: 'Data inválida (ISO 8601).' }).nullable();
+const nullableIsoDatetime = z
+  .string()
+  .datetime({ message: 'Data inválida (ISO 8601).' })
+  .nullable();
 
 // --- Entity DTO Schemas ---
 
@@ -366,12 +369,7 @@ export type CreateJobStepBody = z.infer<typeof CreateJobStepBodySchema>;
 
 export const UpdateJobStepBodySchema = z
   .object({
-    title: z
-      .string()
-      .trim()
-      .min(1, 'Título da subetapa não pode ficar vazio.')
-      .max(200)
-      .optional(),
+    title: z.string().trim().min(1, 'Título da subetapa não pode ficar vazio.').max(200).optional(),
     status: StepStatusSchema.optional(),
     assigneeId: z.string().trim().min(1).nullable().optional(),
     dueDate: nullableIsoDatetime.optional(),

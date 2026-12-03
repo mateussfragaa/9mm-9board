@@ -518,10 +518,7 @@ export async function createJobStep(jobId: string, body: CreateJobStepBody): Pro
   return serializeJobStep(step);
 }
 
-export async function updateJobStep(
-  stepId: string,
-  body: UpdateJobStepBody,
-): Promise<JobStepItem> {
+export async function updateJobStep(stepId: string, body: UpdateJobStepBody): Promise<JobStepItem> {
   const existing = await prisma.jobStep.findUnique({
     where: { id: stepId },
     select: { id: true },

@@ -50,9 +50,7 @@ export function AssigneeCell({ value, users, onChange, compact = false }: Assign
               avatarUrl={value.avatarUrl}
               size={compact ? 'xs' : 'sm'}
             />
-            <span className="min-w-0 flex-1 truncate font-medium text-[#E5E7EB]">
-              {value.name}
-            </span>
+            <span className="min-w-0 flex-1 truncate font-medium text-[#E5E7EB]">{value.name}</span>
           </>
         ) : (
           <span className="flex items-center gap-1.5 text-[#6B7280] group-hover/cell:text-[#9CA3AF]">
@@ -130,12 +128,7 @@ export function AssigneeCell({ value, users, onChange, compact = false }: Assign
                         : 'text-[#D1D5DB] hover:bg-[#1D2024]/70'
                     }`}
                   >
-                    <UserAvatar
-                      id={u.id}
-                      name={u.name}
-                      avatarUrl={u.avatarUrl}
-                      size="sm"
-                    />
+                    <UserAvatar id={u.id} name={u.name} avatarUrl={u.avatarUrl} size="sm" />
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-xs font-medium text-[#F3F4F6]">{u.name}</p>
                       <p className="truncate text-[10px] text-[#6B7280]">{u.email}</p>
