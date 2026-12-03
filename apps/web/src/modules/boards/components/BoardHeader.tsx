@@ -1,12 +1,4 @@
-import {
-  BOARD_TYPE_META,
-  JOB_PRIORITY_META,
-  JOB_PRIORITY_OPTIONS,
-  JOB_STATUS_META,
-  JOB_STATUS_OPTIONS,
-  type BoardDetail,
-  type BoardUserSummary,
-} from '@9board/shared';
+import { BOARD_TYPE_META, type BoardDetail, type BoardUserSummary } from '@9board/shared';
 import {
   Check,
   ChevronDown,
@@ -21,8 +13,10 @@ import {
 } from 'lucide-react';
 import { useRef, useState, type KeyboardEvent, type SyntheticEvent } from 'react';
 import {
+  getBoardLabelsByKind,
   GROUP_PALETTE_COLORS,
   hasActiveFilters,
+  resolveLabelMeta,
   type BoardFiltersState,
   type GroupByMode,
 } from '../board.utils';
@@ -88,6 +82,8 @@ export function BoardHeader({
   const [newGroupColor, setNewGroupColor] = useState<string>(GROUP_PALETTE_COLORS[0]);
 
   const filtersActive = hasActiveFilters(filters);
+  const statusLabels = getBoardLabelsByKind(board.labels, 'STATUS');
+  const priorityLabels = getBoardLabelsByKind(board.labels, 'PRIORITY');
 
   function startEditTitle() {
     setDraftTitle(board.name);
@@ -307,7 +303,9 @@ export function BoardHeader({
           >
             <Filter className="h-3.5 w-3.5" />
             <span>
-              {filters.status === 'ALL' ? 'Status' : JOB_STATUS_META[filters.status].label}
+              {filters.status === 'ALL'
+                ? 'Status'
+                : resolveLabelMeta(board.labels, 'STATUS', filters.status).label}
             </span>
             <ChevronDown className="h-3 w-3 opacity-70" />
           </button>
@@ -336,14 +334,14 @@ export function BoardHeader({
                 <span>Todos os status</span>
                 {filters.status === 'ALL' && <Check className="h-3.5 w-3.5 text-[#FACC15]" />}
               </button>
-              {JOB_STATUS_OPTIONS.map((opt) => {
-                const active = filters.status === opt.value;
+              {statusLabels.map((opt) => {
+                const active = filters.status === opt.key;
                 return (
                   <button
-                    key={opt.value}
+                    key={opt.id}
                     type="button"
                     onClick={() => {
-                      onFiltersChange({ ...filters, status: opt.value });
+                      onFiltersChange({ ...filters, status: opt.key });
                       setOpenMenu(null);
                     }}
                     className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs ${
@@ -382,7 +380,7 @@ export function BoardHeader({
             <span>
               {filters.priority === 'ALL'
                 ? 'Prioridade'
-                : JOB_PRIORITY_META[filters.priority].label}
+                : resolveLabelMeta(board.labels, 'PRIORITY', filters.priority).label}
             </span>
             <ChevronDown className="h-3 w-3 opacity-70" />
           </button>
@@ -411,14 +409,14 @@ export function BoardHeader({
                 <span>Todas as prioridades</span>
                 {filters.priority === 'ALL' && <Check className="h-3.5 w-3.5 text-[#FACC15]" />}
               </button>
-              {JOB_PRIORITY_OPTIONS.map((opt) => {
-                const active = filters.priority === opt.value;
+              {priorityLabels.map((opt) => {
+                const active = filters.priority === opt.key;
                 return (
                   <button
-                    key={opt.value}
+                    key={opt.id}
                     type="button"
                     onClick={() => {
-                      onFiltersChange({ ...filters, priority: opt.value });
+                      onFiltersChange({ ...filters, priority: opt.key });
                       setOpenMenu(null);
                     }}
                     className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs ${

@@ -1,15 +1,20 @@
 import {
   BulkJobsBodySchema,
   CreateBoardBodySchema,
+  CreateBoardColumnBodySchema,
   CreateBoardGroupBodySchema,
+  CreateBoardLabelBodySchema,
   CreateJobBodySchema,
   CreateJobStepBodySchema,
   CreateJobUpdateBodySchema,
   GetBoardQuerySchema,
   MANAGER_ROLES,
   UpdateBoardBodySchema,
+  UpdateBoardColumnBodySchema,
   UpdateBoardGroupBodySchema,
+  UpdateBoardLabelBodySchema,
   UpdateJobBodySchema,
+  UpdateJobColumnValueBodySchema,
   UpdateJobStepBodySchema,
 } from '@9board/shared';
 import type { FastifyInstance } from 'fastify';
@@ -20,12 +25,16 @@ import { parseOrBadRequest } from '../../shared/http/validation.js';
 import {
   bulkUpdateJobs,
   createBoard,
+  createBoardColumn,
   createBoardGroup,
+  createBoardLabel,
   createJob,
   createJobStep,
   createJobUpdate,
   deleteBoard,
+  deleteBoardColumn,
   deleteBoardGroup,
+  deleteBoardLabel,
   deleteJob,
   deleteJobStep,
   deleteJobUpdate,
@@ -34,8 +43,11 @@ import {
   listJobUpdates,
   listMyWorkJobs,
   updateBoard,
+  updateBoardColumn,
   updateBoardGroup,
+  updateBoardLabel,
   updateJob,
+  updateJobColumnValue,
   updateJobStep,
 } from './boards.service.js';
 
@@ -49,6 +61,11 @@ const BoardIdParamsSchema = z.object({
 
 const JobIdParamsSchema = z.object({
   jobId: z.string().trim().min(1),
+});
+
+const JobColumnParamsSchema = z.object({
+  jobId: z.string().trim().min(1),
+  columnId: z.string().trim().min(1),
 });
 
 export function registerBoardsRoutes(app: FastifyInstance, env: Env): void {
@@ -141,6 +158,70 @@ export function registerBoardsRoutes(app: FastifyInstance, env: Env): void {
     return reply.status(204).send();
   });
 
+  // --- Board Columns ---
+
+  app.post('/boards/:boardId/columns', { preHandler: managerGuard }, async (request, reply) => {
+    const params = await parseOrBadRequest(BoardIdParamsSchema, request.params, reply);
+    if (!params) return;
+
+    const body = await parseOrBadRequest(CreateBoardColumnBodySchema, request.body, reply);
+    if (!body) return;
+
+    const column = await createBoardColumn(params.boardId, body);
+    return reply.status(201).send({ column });
+  });
+
+  app.patch('/columns/:id', { preHandler: managerGuard }, async (request, reply) => {
+    const params = await parseOrBadRequest(IdParamsSchema, request.params, reply);
+    if (!params) return;
+
+    const body = await parseOrBadRequest(UpdateBoardColumnBodySchema, request.body, reply);
+    if (!body) return;
+
+    const column = await updateBoardColumn(params.id, body);
+    return reply.send({ column });
+  });
+
+  app.delete('/columns/:id', { preHandler: managerGuard }, async (request, reply) => {
+    const params = await parseOrBadRequest(IdParamsSchema, request.params, reply);
+    if (!params) return;
+
+    await deleteBoardColumn(params.id);
+    return reply.status(204).send();
+  });
+
+  // --- Board Labels ---
+
+  app.post('/boards/:boardId/labels', { preHandler: managerGuard }, async (request, reply) => {
+    const params = await parseOrBadRequest(BoardIdParamsSchema, request.params, reply);
+    if (!params) return;
+
+    const body = await parseOrBadRequest(CreateBoardLabelBodySchema, request.body, reply);
+    if (!body) return;
+
+    const label = await createBoardLabel(params.boardId, body);
+    return reply.status(201).send({ label });
+  });
+
+  app.patch('/labels/:id', { preHandler: managerGuard }, async (request, reply) => {
+    const params = await parseOrBadRequest(IdParamsSchema, request.params, reply);
+    if (!params) return;
+
+    const body = await parseOrBadRequest(UpdateBoardLabelBodySchema, request.body, reply);
+    if (!body) return;
+
+    const label = await updateBoardLabel(params.id, body);
+    return reply.send({ label });
+  });
+
+  app.delete('/labels/:id', { preHandler: managerGuard }, async (request, reply) => {
+    const params = await parseOrBadRequest(IdParamsSchema, request.params, reply);
+    if (!params) return;
+
+    const result = await deleteBoardLabel(params.id);
+    return reply.send(result);
+  });
+
   // --- Jobs ---
 
   app.post('/boards/:boardId/jobs', { preHandler: authGuard }, async (request, reply) => {
@@ -170,6 +251,17 @@ export function registerBoardsRoutes(app: FastifyInstance, env: Env): void {
     if (!body || !request.authUser) return;
 
     const job = await updateJob(params.id, body, request.authUser);
+    return reply.send({ job });
+  });
+
+  app.put('/jobs/:jobId/columns/:columnId', { preHandler: authGuard }, async (request, reply) => {
+    const params = await parseOrBadRequest(JobColumnParamsSchema, request.params, reply);
+    if (!params) return;
+
+    const body = await parseOrBadRequest(UpdateJobColumnValueBodySchema, request.body, reply);
+    if (!body || !request.authUser) return;
+
+    const job = await updateJobColumnValue(params.jobId, params.columnId, body, request.authUser);
     return reply.send({ job });
   });
 

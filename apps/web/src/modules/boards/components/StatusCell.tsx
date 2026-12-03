@@ -1,26 +1,37 @@
 import {
-  JOB_STATUS_META,
-  JOB_STATUS_OPTIONS,
   STEP_STATUS_META,
   STEP_STATUS_OPTIONS,
+  type BoardLabelItem,
   type JobStatus,
   type StepStatus,
 } from '@9board/shared';
 import { Check } from 'lucide-react';
 import { useRef, useState } from 'react';
-import { getContrastingTextColor } from '../board.utils';
+import { getBoardLabelsByKind, getContrastingTextColor, resolveLabelMeta } from '../board.utils';
 import { FloatingPopover } from './FloatingPopover';
+import { LabelEditorPopover, type LabelManagementHandlers } from './LabelEditorPopover';
 
-interface StatusCellProps {
+interface StatusCellProps extends LabelManagementHandlers {
   value: JobStatus;
+  labels?: ReadonlyArray<BoardLabelItem> | undefined;
+  canManageLabels?: boolean | undefined;
   onChange: (nextStatus: JobStatus) => void;
 }
 
-export function StatusCell({ value, onChange }: StatusCellProps) {
+export function StatusCell({
+  value,
+  labels,
+  canManageLabels = false,
+  onChange,
+  onCreateLabel,
+  onUpdateLabel,
+  onDeleteLabel,
+}: StatusCellProps) {
   const [isOpen, setIsOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
-  const meta = JOB_STATUS_META[value];
+  const statusLabels = getBoardLabelsByKind(labels, 'STATUS');
+  const meta = resolveLabelMeta(labels, 'STATUS', value);
   const textColor = getContrastingTextColor(meta.color);
 
   return (
@@ -45,34 +56,21 @@ export function StatusCell({ value, onChange }: StatusCellProps) {
           setIsOpen(false);
         }}
         align="center"
-        minWidth={192}
+        minWidth={196}
       >
-        <div className="space-y-1 p-1">
-          <p className="px-2 py-1 text-[10px] font-semibold tracking-[0.08em] text-[#6B7280] uppercase">
-            Alterar status
-          </p>
-          {JOB_STATUS_OPTIONS.map((option) => {
-            const isSelected = option.value === value;
-            const optionTextColor = getContrastingTextColor(option.color);
-            return (
-              <button
-                key={option.value}
-                type="button"
-                onClick={() => {
-                  setIsOpen(false);
-                  if (option.value !== value) {
-                    onChange(option.value);
-                  }
-                }}
-                style={{ backgroundColor: option.color, color: optionTextColor }}
-                className="flex w-full items-center justify-between rounded-md px-3 py-1.5 text-xs font-semibold transition-all hover:brightness-110"
-              >
-                <span>{option.label}</span>
-                {isSelected && <Check className="h-3.5 w-3.5 shrink-0" />}
-              </button>
-            );
-          })}
-        </div>
+        <LabelEditorPopover
+          kind="STATUS"
+          value={value}
+          labels={statusLabels}
+          canManageLabels={canManageLabels}
+          onSelect={onChange}
+          onCreateLabel={onCreateLabel}
+          onUpdateLabel={onUpdateLabel}
+          onDeleteLabel={onDeleteLabel}
+          onClose={() => {
+            setIsOpen(false);
+          }}
+        />
       </FloatingPopover>
     </>
   );

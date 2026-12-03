@@ -1,6 +1,9 @@
 import {
   isManagerRole,
+  type BoardColumnItem,
+  type BoardColumnType,
   type BoardDetail,
+  type BoardLabelKind,
   type BoardSummary,
   type BoardUserSummary,
   type BulkJobsBody,
@@ -33,8 +36,11 @@ import { ApiError } from '../../lib/api';
 import {
   buildBoardSections,
   calculateJobInsertPosition,
+  getBoardLabelsByKind,
   hasActiveFilters,
   INITIAL_BOARD_FILTERS,
+  mergeColumnValues,
+  omitColumnValue,
   sortJobsByPosition,
   type BoardFiltersState,
   type GroupByMode,
@@ -42,15 +48,21 @@ import {
 } from './board.utils';
 import {
   bulkUpdateJobs,
+  createBoardColumn,
   createBoardGroup,
+  createBoardLabel,
   createJob,
   createJobStep,
+  deleteBoardColumn,
   deleteBoardGroup,
+  deleteBoardLabel,
   deleteJob,
   deleteJobStep,
   getBoardById,
   updateBoard,
+  updateBoardColumn,
   updateBoardGroup,
+  updateBoardLabel,
   updateJob,
   updateJobStep,
 } from './boards.api';
@@ -125,6 +137,7 @@ export function BoardPage({
     name: string;
     jobsCount: number;
   } | null>(null);
+  const [columnToDelete, setColumnToDelete] = useState<BoardColumnItem | null>(null);
 
   const firstQuickAddInputRef = useRef<HTMLInputElement | null>(null);
   const lastHandledQuickAddSignalRef = useRef(0);
@@ -458,6 +471,262 @@ export function BoardPage({
     });
   }
 
+  // --- Board Columns & Labels Actions ---
+
+  function handleCreateColumn(name: string, type: BoardColumnType) {
+    if (!board) return;
+    const snapshot = board;
+    const tempId = `temp-col-${String(Date.now())}`;
+    const nowIso = new Date().toISOString();
+    const optimisticCol: BoardColumnItem = {
+      id: tempId,
+      boardId: board.id,
+      name,
+      type,
+      position: board.columns.length,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    setBoard({
+      ...board,
+      columns: [...board.columns, optimisticCol],
+    });
+
+    void createBoardColumn(board.id, { name, type })
+      .then((res) => {
+        setBoard((current) =>
+          current
+            ? {
+                ...current,
+                columns: current.columns.map((col) => (col.id === tempId ? res.column : col)),
+              }
+            : current,
+        );
+      })
+      .catch((err: unknown) => {
+        setBoard(snapshot);
+        pushToast('error', getErrorMessage(err, 'Erro ao criar coluna. Alteração revertida.'));
+      });
+  }
+
+  function handleUpdateColumn(columnId: string, patch: { name?: string; position?: number }) {
+    if (!board) return;
+    const snapshot = board;
+
+    setBoard((current) => {
+      if (!current) return current;
+      let nextColumns = current.columns.map((col) =>
+        col.id === columnId
+          ? { ...col, ...(patch.name !== undefined ? { name: patch.name } : {}) }
+          : col,
+      );
+
+      if (patch.position !== undefined) {
+        const oldIdx = nextColumns.findIndex((c) => c.id === columnId);
+        if (oldIdx !== -1) {
+          const clampedIdx = Math.max(0, Math.min(patch.position, nextColumns.length - 1));
+          nextColumns = arrayMove(nextColumns, oldIdx, clampedIdx).map((col, idx) => ({
+            ...col,
+            position: idx,
+          }));
+        }
+      }
+
+      return { ...current, columns: nextColumns };
+    });
+
+    void updateBoardColumn(columnId, patch)
+      .then((res) => {
+        setBoard((current) =>
+          current
+            ? {
+                ...current,
+                columns: current.columns
+                  .map((col) => (col.id === columnId ? res.column : col))
+                  .sort(
+                    (a, b) => a.position - b.position || a.createdAt.localeCompare(b.createdAt),
+                  ),
+              }
+            : current,
+        );
+      })
+      .catch((err: unknown) => {
+        setBoard(snapshot);
+        pushToast('error', getErrorMessage(err, 'Erro ao atualizar coluna. Alteração revertida.'));
+      });
+  }
+
+  function handleConfirmDeleteColumn() {
+    if (!board || !columnToDelete) return;
+    const target = columnToDelete;
+    setColumnToDelete(null);
+
+    const snapshot = board;
+    setBoard({
+      ...board,
+      columns: board.columns.filter((c) => c.id !== target.id),
+      groups: board.groups.map((g) => ({
+        ...g,
+        jobs: g.jobs.map((job) => ({
+          ...job,
+          columnValues: omitColumnValue(job.columnValues, target.id),
+        })),
+      })),
+    });
+
+    void deleteBoardColumn(target.id).catch((err: unknown) => {
+      setBoard(snapshot);
+      pushToast('error', getErrorMessage(err, 'Erro ao excluir coluna. Alteração revertida.'));
+    });
+  }
+
+  async function handleCreateLabel(input: {
+    kind: BoardLabelKind;
+    label: string;
+    color: string;
+    isDone?: boolean;
+  }): Promise<void> {
+    if (!board) return;
+    try {
+      const res = await createBoardLabel(board.id, input);
+      setBoard((current) =>
+        current
+          ? {
+              ...current,
+              labels: [...current.labels, res.label],
+            }
+          : current,
+      );
+    } catch (err: unknown) {
+      pushToast('error', getErrorMessage(err, 'Erro ao criar etiqueta.'));
+    }
+  }
+
+  async function handleUpdateLabel(
+    labelId: string,
+    patch: { label?: string; color?: string; isDone?: boolean },
+  ): Promise<void> {
+    if (!board) return;
+    const snapshot = board;
+
+    setBoard((current) =>
+      current
+        ? {
+            ...current,
+            labels: current.labels.map((lbl) =>
+              lbl.id === labelId
+                ? {
+                    ...lbl,
+                    ...(patch.label !== undefined ? { label: patch.label } : {}),
+                    ...(patch.color !== undefined ? { color: patch.color } : {}),
+                    ...(patch.isDone !== undefined ? { isDone: patch.isDone } : {}),
+                  }
+                : lbl,
+            ),
+          }
+        : current,
+    );
+
+    try {
+      const res = await updateBoardLabel(labelId, patch);
+      setBoard((current) =>
+        current
+          ? {
+              ...current,
+              labels: current.labels.map((lbl) => (lbl.id === labelId ? res.label : lbl)),
+            }
+          : current,
+      );
+    } catch (err: unknown) {
+      setBoard(snapshot);
+      pushToast('error', getErrorMessage(err, 'Erro ao atualizar etiqueta. Alteração revertida.'));
+    }
+  }
+
+  async function handleDeleteLabel(labelId: string): Promise<void> {
+    if (!board) return;
+    const target = board.labels.find((l) => l.id === labelId);
+    if (!target) return;
+
+    const siblings = getBoardLabelsByKind(board.labels, target.kind).filter(
+      (l) => l.id !== labelId,
+    );
+    const localFallback = siblings[0];
+    if (!localFallback) {
+      pushToast('error', 'Não é possível excluir a última etiqueta deste tipo.');
+      return;
+    }
+
+    const snapshot = board;
+    setBoard((current) => {
+      if (!current) return current;
+      return {
+        ...current,
+        labels: current.labels.filter((l) => l.id !== labelId),
+        groups: current.groups.map((g) => ({
+          ...g,
+          jobs: g.jobs.map((job) => {
+            if (target.kind === 'STATUS' && job.status === target.key) {
+              return { ...job, status: localFallback.key };
+            }
+            if (target.kind === 'PRIORITY' && job.priority === target.key) {
+              return { ...job, priority: localFallback.key };
+            }
+            return job;
+          }),
+        })),
+      };
+    });
+
+    if (target.kind === 'STATUS' && filters.status === target.key) {
+      setFilters((prev) => ({ ...prev, status: 'ALL' }));
+    }
+    if (target.kind === 'PRIORITY' && filters.priority === target.key) {
+      setFilters((prev) => ({ ...prev, priority: 'ALL' }));
+    }
+
+    try {
+      const res = await deleteBoardLabel(labelId);
+      if (res.fallbackKey !== localFallback.key) {
+        setBoard((current) =>
+          current
+            ? {
+                ...current,
+                groups: current.groups.map((g) => ({
+                  ...g,
+                  jobs: g.jobs.map((job) => {
+                    if (
+                      target.kind === 'STATUS' &&
+                      job.status === localFallback.key &&
+                      snapshot.groups.some((sg) =>
+                        sg.jobs.some((sj) => sj.id === job.id && sj.status === target.key),
+                      )
+                    ) {
+                      return { ...job, status: res.fallbackKey };
+                    }
+                    if (
+                      target.kind === 'PRIORITY' &&
+                      job.priority === localFallback.key &&
+                      snapshot.groups.some((sg) =>
+                        sg.jobs.some((sj) => sj.id === job.id && sj.priority === target.key),
+                      )
+                    ) {
+                      return { ...job, priority: res.fallbackKey };
+                    }
+                    return job;
+                  }),
+                })),
+              }
+            : current,
+        );
+      }
+    } catch (err: unknown) {
+      setBoard(snapshot);
+      pushToast('error', getErrorMessage(err, 'Erro ao excluir etiqueta. Alteração revertida.'));
+    }
+  }
+
   // --- Job Actions (Optimistic + Rollback) ---
 
   function handleCreateJob(groupId: string, title: string) {
@@ -468,14 +737,23 @@ export function BoardPage({
     const snapshot = board;
     const tempId = `temp-job-${String(Date.now())}-${Math.random().toString(36).slice(2, 6)}`;
     const nowIso = new Date().toISOString();
+    const statusLabels = getBoardLabelsByKind(board.labels, 'STATUS');
+    const priorityLabels = getBoardLabelsByKind(board.labels, 'PRIORITY');
+    const statusKeys = new Set(statusLabels.map((l) => l.key));
     const normalizedGroupName = targetGroup.name.toLowerCase();
-    const inferredStatus = normalizedGroupName.includes('produ')
-      ? 'IN_PROGRESS'
-      : normalizedGroupName.includes('revis')
-        ? 'IN_REVIEW'
-        : normalizedGroupName.includes('conclu')
-          ? 'DONE'
-          : 'BACKLOG';
+    const inferredStatus =
+      normalizedGroupName.includes('produ') && statusKeys.has('IN_PROGRESS')
+        ? 'IN_PROGRESS'
+        : normalizedGroupName.includes('revis') && statusKeys.has('IN_REVIEW')
+          ? 'IN_REVIEW'
+          : normalizedGroupName.includes('conclu')
+            ? (statusLabels.find((l) => l.isDone)?.key ?? statusLabels[0]?.key ?? 'DONE')
+            : statusKeys.has('BACKLOG')
+              ? 'BACKLOG'
+              : (statusLabels[0]?.key ?? 'BACKLOG');
+    const defaultPriority = priorityLabels.some((l) => l.key === 'MEDIUM')
+      ? 'MEDIUM'
+      : (priorityLabels[0]?.key ?? 'MEDIUM');
 
     const maxPos = targetGroup.jobs.reduce(
       (max, job) => (job.position > max ? job.position : max),
@@ -499,7 +777,7 @@ export function BoardPage({
       title,
       description: null,
       status: inferredStatus,
-      priority: 'MEDIUM',
+      priority: defaultPriority,
       assigneeId: optimisticAssignee?.id ?? null,
       assignee: optimisticAssignee,
       sectorId: null,
@@ -512,6 +790,7 @@ export function BoardPage({
       updatedAt: nowIso,
       steps: [],
       updatesCount: 0,
+      columnValues: {},
     };
 
     const optimistic: BoardDetail = {
@@ -523,7 +802,7 @@ export function BoardPage({
     setBoard(optimistic);
     syncSidebarSummary(optimistic);
 
-    void createJob(board.id, { title, groupId, priority: 'MEDIUM' })
+    void createJob(board.id, { title, groupId, priority: defaultPriority })
       .then((res) => {
         setBoard((current) => {
           if (!current) return current;
@@ -558,6 +837,9 @@ export function BoardPage({
               ...g,
               jobs: g.jobs.map((job) => {
                 if (job.id !== jobId) return job;
+                const nextColumnValues = patch.columnValues
+                  ? mergeColumnValues(job.columnValues, patch.columnValues)
+                  : job.columnValues;
                 return {
                   ...job,
                   ...(patch.title !== undefined ? { title: patch.title } : {}),
@@ -569,6 +851,7 @@ export function BoardPage({
                   ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
                   ...(patch.groupId !== undefined ? { groupId: patch.groupId } : {}),
                   ...(patch.position !== undefined ? { position: patch.position } : {}),
+                  ...(patch.columnValues !== undefined ? { columnValues: nextColumnValues } : {}),
                 };
               }),
             })),
@@ -585,6 +868,7 @@ export function BoardPage({
       ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
       ...(patch.groupId !== undefined ? { groupId: patch.groupId } : {}),
       ...(patch.position !== undefined ? { position: patch.position } : {}),
+      ...(patch.columnValues !== undefined ? { columnValues: patch.columnValues } : {}),
     };
 
     void updateJob(jobId, apiPayload)
@@ -1344,6 +1628,8 @@ export function BoardPage({
               <BoardGroupSection
                 key={section.id}
                 section={section}
+                columns={board.columns}
+                labels={board.labels}
                 users={users}
                 expandedJobIds={expandedJobIds}
                 selectedJobIds={selectedJobIds}
@@ -1361,6 +1647,14 @@ export function BoardPage({
                 onRequestDeleteGroup={(id, name, jobsCount) => {
                   setGroupToDelete({ id, name, jobsCount });
                 }}
+                onCreateColumn={handleCreateColumn}
+                onUpdateColumn={handleUpdateColumn}
+                onRequestDeleteColumn={(column) => {
+                  setColumnToDelete(column);
+                }}
+                onCreateLabel={handleCreateLabel}
+                onUpdateLabel={handleUpdateLabel}
+                onDeleteLabel={handleDeleteLabel}
                 onCreateJob={handleCreateJob}
                 onToggleExpandJob={handleToggleExpandJob}
                 onToggleSelectJob={handleToggleSelectJob}
@@ -1382,6 +1676,7 @@ export function BoardPage({
               <JobDragOverlay
                 job={activeDragContext.job}
                 groupColor={activeDragContext.groupColor}
+                labels={board.labels}
               />
             ) : null}
           </DragOverlay>
@@ -1392,8 +1687,13 @@ export function BoardPage({
       <JobDetailsDrawer
         job={openJobContext?.job ?? null}
         group={openJobContext?.group ?? null}
+        columns={board.columns}
+        labels={board.labels}
+        canManageLabels={canManageStructure}
         users={users}
-        isModalBlockingEscape={jobToDelete !== null || isBulkDeleteConfirmOpen}
+        isModalBlockingEscape={
+          jobToDelete !== null || isBulkDeleteConfirmOpen || columnToDelete !== null
+        }
         onClose={() => {
           setOpenJobId(null);
         }}
@@ -1405,6 +1705,9 @@ export function BoardPage({
         onCreateStep={handleCreateStep}
         onUpdateStep={handleUpdateStep}
         onDeleteStep={handleDeleteStep}
+        onCreateLabel={handleCreateLabel}
+        onUpdateLabel={handleUpdateLabel}
+        onDeleteLabel={handleDeleteLabel}
         onSyncUpdatesCount={handleSyncUpdatesCount}
         onToast={pushToast}
       />
@@ -1413,6 +1716,7 @@ export function BoardPage({
       <BulkActionsBar
         selectedCount={selectedCount}
         groups={bulkTargetGroups}
+        labels={board.labels}
         users={users}
         isSubmitting={isBulkSubmitting}
         onClearSelection={() => {
@@ -1488,6 +1792,24 @@ export function BoardPage({
         onConfirm={handleConfirmDeleteGroup}
         onClose={() => {
           setGroupToDelete(null);
+        }}
+      />
+
+      {/* Delete Column Confirmation */}
+      <ConfirmModal
+        isOpen={columnToDelete !== null}
+        title={columnToDelete ? `Excluir coluna "${columnToDelete.name}"?` : 'Excluir coluna'}
+        description={
+          <p>
+            Esta ação removerá a coluna e todos os valores preenchidos nela nos jobs deste board
+            permanentemente.
+          </p>
+        }
+        confirmLabel="Excluir coluna"
+        variant="danger"
+        onConfirm={handleConfirmDeleteColumn}
+        onClose={() => {
+          setColumnToDelete(null);
         }}
       />
 

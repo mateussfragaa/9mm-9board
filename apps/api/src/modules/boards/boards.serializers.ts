@@ -1,7 +1,9 @@
 import type {
+  BoardColumnItem,
   BoardDetail,
   BoardGroupSummary,
   BoardGroupWithJobs,
+  BoardLabelItem,
   BoardSummary,
   JobItem,
   JobStepItem,
@@ -47,6 +49,12 @@ export const jobFullInclude = {
     include: jobStepInclude,
     orderBy: [{ position: 'asc' as const }, { createdAt: 'asc' as const }],
   },
+  columnValues: {
+    select: {
+      columnId: true,
+      value: true,
+    },
+  },
   _count: {
     select: {
       updates: true,
@@ -58,6 +66,12 @@ export const myWorkBoardSelect = {
   id: true,
   name: true,
   color: true,
+  columns: {
+    orderBy: [{ position: 'asc' as const }, { createdAt: 'asc' as const }],
+  },
+  labels: {
+    orderBy: [{ position: 'asc' as const }, { createdAt: 'asc' as const }],
+  },
 } satisfies Prisma.BoardSelect;
 
 export const myWorkGroupSelect = {
@@ -92,6 +106,8 @@ export type BoardWithCountPayload = Prisma.BoardGetPayload<{
 }>;
 
 export type BoardGroupPayload = Prisma.BoardGroupGetPayload<Record<string, never>>;
+export type BoardColumnPayload = Prisma.BoardColumnGetPayload<Record<string, never>>;
+export type BoardLabelPayload = Prisma.BoardLabelGetPayload<Record<string, never>>;
 
 export type BoardGroupWithJobsPayload = Prisma.BoardGroupGetPayload<{
   include: {
@@ -103,6 +119,8 @@ export type BoardGroupWithJobsPayload = Prisma.BoardGroupGetPayload<{
 
 export type BoardDetailPayload = Prisma.BoardGetPayload<{
   include: {
+    columns: true;
+    labels: true;
     groups: {
       include: {
         jobs: {
@@ -112,6 +130,33 @@ export type BoardDetailPayload = Prisma.BoardGetPayload<{
     };
   };
 }>;
+
+export function serializeBoardColumn(column: BoardColumnPayload): BoardColumnItem {
+  return {
+    id: column.id,
+    boardId: column.boardId,
+    name: column.name,
+    type: column.type,
+    position: column.position,
+    createdAt: column.createdAt.toISOString(),
+    updatedAt: column.updatedAt.toISOString(),
+  };
+}
+
+export function serializeBoardLabel(label: BoardLabelPayload): BoardLabelItem {
+  return {
+    id: label.id,
+    boardId: label.boardId,
+    kind: label.kind,
+    key: label.key,
+    label: label.label,
+    color: label.color,
+    position: label.position,
+    isDone: label.isDone,
+    createdAt: label.createdAt.toISOString(),
+    updatedAt: label.updatedAt.toISOString(),
+  };
+}
 
 export function serializeJobStep(step: JobStepPayload): JobStepItem {
   return {
@@ -141,6 +186,11 @@ export function serializeJobUpdate(update: JobUpdatePayload): JobUpdateItem {
 }
 
 export function serializeJob(job: JobFullPayload): JobItem {
+  const columnValues: Record<string, string> = {};
+  for (const entry of job.columnValues) {
+    columnValues[entry.columnId] = entry.value;
+  }
+
   return {
     id: job.id,
     boardId: job.boardId,
@@ -161,13 +211,20 @@ export function serializeJob(job: JobFullPayload): JobItem {
     updatedAt: job.updatedAt.toISOString(),
     steps: job.steps.map(serializeJobStep),
     updatesCount: job._count.updates,
+    columnValues,
   };
 }
 
 export function serializeMyWorkJob(job: MyWorkJobPayload): MyWorkJobItem {
   return {
     ...serializeJob(job),
-    board: job.board,
+    board: {
+      id: job.board.id,
+      name: job.board.name,
+      color: job.board.color,
+      columns: job.board.columns.map(serializeBoardColumn),
+      labels: job.board.labels.map(serializeBoardLabel),
+    },
     group: job.group,
   };
 }
@@ -222,6 +279,8 @@ export function serializeBoardDetail(board: BoardDetailPayload): BoardDetail {
     createdById: board.createdById,
     createdAt: board.createdAt.toISOString(),
     updatedAt: board.updatedAt.toISOString(),
+    columns: board.columns.map(serializeBoardColumn),
+    labels: board.labels.map(serializeBoardLabel),
     groups: board.groups.map(serializeBoardGroupWithJobs),
   };
 }

@@ -6,6 +6,14 @@ export const BOARD_TYPES = ['GENERAL', 'CLIENT', 'SECTOR'] as const;
 export const BoardTypeSchema = z.enum(BOARD_TYPES);
 export type BoardType = z.infer<typeof BoardTypeSchema>;
 
+export const BOARD_COLUMN_TYPES = ['LINK', 'TEXT', 'NUMBER', 'DATE'] as const;
+export const BoardColumnTypeSchema = z.enum(BOARD_COLUMN_TYPES);
+export type BoardColumnType = z.infer<typeof BoardColumnTypeSchema>;
+
+export const BOARD_LABEL_KINDS = ['STATUS', 'PRIORITY'] as const;
+export const BoardLabelKindSchema = z.enum(BOARD_LABEL_KINDS);
+export type BoardLabelKind = z.infer<typeof BoardLabelKindSchema>;
+
 export const JOB_STATUSES = [
   'BACKLOG',
   'IN_PROGRESS',
@@ -14,12 +22,24 @@ export const JOB_STATUSES = [
   'DONE',
   'BLOCKED',
 ] as const;
-export const JobStatusSchema = z.enum(JOB_STATUSES);
-export type JobStatus = z.infer<typeof JobStatusSchema>;
+export type DefaultJobStatus = (typeof JOB_STATUSES)[number];
+export const DefaultJobStatusSchema = z.enum(JOB_STATUSES);
+export const JobStatusSchema = z
+  .string()
+  .trim()
+  .min(1, 'Status é obrigatório.')
+  .max(80, 'Chave de status muito longa.');
+export type JobStatus = string;
 
 export const JOB_PRIORITIES = ['LOW', 'MEDIUM', 'HIGH', 'URGENT'] as const;
-export const JobPrioritySchema = z.enum(JOB_PRIORITIES);
-export type JobPriority = z.infer<typeof JobPrioritySchema>;
+export type DefaultJobPriority = (typeof JOB_PRIORITIES)[number];
+export const DefaultJobPrioritySchema = z.enum(JOB_PRIORITIES);
+export const JobPrioritySchema = z
+  .string()
+  .trim()
+  .min(1, 'Prioridade é obrigatória.')
+  .max(80, 'Chave de prioridade muito longa.');
+export type JobPriority = string;
 
 export const STEP_STATUSES = ['TODO', 'IN_PROGRESS', 'DONE'] as const;
 export const StepStatusSchema = z.enum(STEP_STATUSES);
@@ -37,7 +57,14 @@ export const BOARD_TYPE_META: Record<BoardType, { label: string }> = {
   SECTOR: { label: 'Setor' },
 };
 
-export const JOB_STATUS_META: Record<JobStatus, { label: string; color: string }> = {
+export const BOARD_COLUMN_TYPE_META: Record<BoardColumnType, { label: string }> = {
+  LINK: { label: 'Link' },
+  TEXT: { label: 'Texto' },
+  NUMBER: { label: 'Número' },
+  DATE: { label: 'Data' },
+};
+
+export const JOB_STATUS_META: Record<DefaultJobStatus, { label: string; color: string }> = {
   BACKLOG: { label: 'Backlog', color: '#64748B' },
   IN_PROGRESS: { label: 'Em Produção', color: '#FDAB3D' },
   IN_REVIEW: { label: 'Em Revisão', color: '#A25DDC' },
@@ -46,7 +73,7 @@ export const JOB_STATUS_META: Record<JobStatus, { label: string; color: string }
   BLOCKED: { label: 'Travado', color: '#E2445C' },
 };
 
-export const JOB_PRIORITY_META: Record<JobPriority, { label: string; color: string }> = {
+export const JOB_PRIORITY_META: Record<DefaultJobPriority, { label: string; color: string }> = {
   LOW: { label: 'Baixa', color: '#579BFC' },
   MEDIUM: { label: 'Média', color: '#FDAB3D' },
   HIGH: { label: 'Alta', color: '#FF642E' },
@@ -59,15 +86,17 @@ export const STEP_STATUS_META: Record<StepStatus, { label: string; color: string
   DONE: { label: 'Concluída', color: '#00C875' },
 };
 
-export const JOB_STATUS_OPTIONS: EnumOptionMeta<JobStatus>[] = JOB_STATUSES.map((value) => ({
+export const JOB_STATUS_OPTIONS: EnumOptionMeta<DefaultJobStatus>[] = JOB_STATUSES.map((value) => ({
   value,
   ...JOB_STATUS_META[value],
 }));
 
-export const JOB_PRIORITY_OPTIONS: EnumOptionMeta<JobPriority>[] = JOB_PRIORITIES.map((value) => ({
-  value,
-  ...JOB_PRIORITY_META[value],
-}));
+export const JOB_PRIORITY_OPTIONS: EnumOptionMeta<DefaultJobPriority>[] = JOB_PRIORITIES.map(
+  (value) => ({
+    value,
+    ...JOB_PRIORITY_META[value],
+  }),
+);
 
 export const STEP_STATUS_OPTIONS: EnumOptionMeta<StepStatus>[] = STEP_STATUSES.map((value) => ({
   value,
@@ -78,6 +107,52 @@ export const DEFAULT_BOARD_GROUPS = [
   { name: 'A Fazer', color: '#579BFC', position: 0 },
   { name: 'Em Produção', color: '#FDAB3D', position: 1 },
   { name: 'Concluído', color: '#00C875', position: 2 },
+] as const;
+
+export const DEFAULT_BOARD_COLUMNS = [
+  { name: 'Briefing', type: 'LINK' as const, position: 0 },
+  { name: 'Link Final', type: 'LINK' as const, position: 1 },
+] as const;
+
+export const DEFAULT_BOARD_LABELS: ReadonlyArray<{
+  kind: BoardLabelKind;
+  key: string;
+  label: string;
+  color: string;
+  position: number;
+  isDone: boolean;
+}> = [
+  ...JOB_STATUSES.map((key, index) => ({
+    kind: 'STATUS' as const,
+    key,
+    label: JOB_STATUS_META[key].label,
+    color: JOB_STATUS_META[key].color,
+    position: index,
+    isDone: key === 'DONE',
+  })),
+  ...JOB_PRIORITIES.map((key, index) => ({
+    kind: 'PRIORITY' as const,
+    key,
+    label: JOB_PRIORITY_META[key].label,
+    color: JOB_PRIORITY_META[key].color,
+    position: index,
+    isDone: false,
+  })),
+];
+
+export const MONDAY_LABEL_COLORS = [
+  '#00C875',
+  '#9CD326',
+  '#CAB641',
+  '#FACC15',
+  '#FDAB3D',
+  '#FF642E',
+  '#E2445C',
+  '#FF158A',
+  '#A25DDC',
+  '#579BFC',
+  '#0086C0',
+  '#64748B',
 ] as const;
 
 // --- Shared Validation Helpers ---
@@ -140,6 +215,31 @@ export const JobUpdateItemSchema = z.object({
 });
 export type JobUpdateItem = z.infer<typeof JobUpdateItemSchema>;
 
+export const BoardColumnItemSchema = z.object({
+  id: z.string(),
+  boardId: z.string(),
+  name: z.string(),
+  type: BoardColumnTypeSchema,
+  position: z.number().int(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export type BoardColumnItem = z.infer<typeof BoardColumnItemSchema>;
+
+export const BoardLabelItemSchema = z.object({
+  id: z.string(),
+  boardId: z.string(),
+  kind: BoardLabelKindSchema,
+  key: z.string(),
+  label: z.string(),
+  color: z.string(),
+  position: z.number().int(),
+  isDone: z.boolean(),
+  createdAt: z.string().datetime(),
+  updatedAt: z.string().datetime(),
+});
+export type BoardLabelItem = z.infer<typeof BoardLabelItemSchema>;
+
 export const JobItemSchema = z.object({
   id: z.string(),
   boardId: z.string(),
@@ -160,6 +260,7 @@ export const JobItemSchema = z.object({
   updatedAt: z.string().datetime(),
   steps: z.array(JobStepItemSchema),
   updatesCount: z.number().int().nonnegative(),
+  columnValues: z.record(z.string(), z.string()),
 });
 export type JobItem = z.infer<typeof JobItemSchema>;
 
@@ -167,6 +268,8 @@ export const MyWorkBoardRefSchema = z.object({
   id: z.string(),
   name: z.string(),
   color: z.string(),
+  columns: z.array(BoardColumnItemSchema),
+  labels: z.array(BoardLabelItemSchema),
 });
 export type MyWorkBoardRef = z.infer<typeof MyWorkBoardRefSchema>;
 
@@ -228,6 +331,8 @@ export const BoardDetailSchema = z.object({
   createdById: z.string(),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
+  columns: z.array(BoardColumnItemSchema),
+  labels: z.array(BoardLabelItemSchema),
   groups: z.array(BoardGroupWithJobsSchema),
 });
 export type BoardDetail = z.infer<typeof BoardDetailSchema>;
@@ -302,12 +407,60 @@ export const UpdateBoardGroupBodySchema = z
   );
 export type UpdateBoardGroupBody = z.infer<typeof UpdateBoardGroupBodySchema>;
 
+export const CreateBoardColumnBodySchema = z.object({
+  name: z.string().trim().min(1, 'Nome da coluna é obrigatório.').max(80),
+  type: BoardColumnTypeSchema,
+  position: z.number().int().min(0).optional(),
+});
+export type CreateBoardColumnBody = z.infer<typeof CreateBoardColumnBodySchema>;
+
+export const UpdateBoardColumnBodySchema = z
+  .object({
+    name: z.string().trim().min(1, 'Nome da coluna é obrigatório.').max(80).optional(),
+    position: z.number().int().min(0).optional(),
+  })
+  .refine((data) => data.name !== undefined || data.position !== undefined, {
+    message: 'Informe ao menos um campo para atualização.',
+  });
+export type UpdateBoardColumnBody = z.infer<typeof UpdateBoardColumnBodySchema>;
+
+export const CreateBoardLabelBodySchema = z.object({
+  kind: BoardLabelKindSchema,
+  label: z.string().trim().min(1, 'Nome da etiqueta é obrigatório.').max(60),
+  color: HexColorSchema,
+  isDone: z.boolean().optional(),
+  position: z.number().int().min(0).optional(),
+});
+export type CreateBoardLabelBody = z.infer<typeof CreateBoardLabelBodySchema>;
+
+export const UpdateBoardLabelBodySchema = z
+  .object({
+    label: z.string().trim().min(1, 'Nome da etiqueta é obrigatório.').max(60).optional(),
+    color: HexColorSchema.optional(),
+    position: z.number().int().min(0).optional(),
+    isDone: z.boolean().optional(),
+  })
+  .refine(
+    (data) =>
+      data.label !== undefined ||
+      data.color !== undefined ||
+      data.position !== undefined ||
+      data.isDone !== undefined,
+    { message: 'Informe ao menos um campo para atualização.' },
+  );
+export type UpdateBoardLabelBody = z.infer<typeof UpdateBoardLabelBodySchema>;
+
+export const UpdateJobColumnValueBodySchema = z.object({
+  value: z.string().max(2000).nullable(),
+});
+export type UpdateJobColumnValueBody = z.infer<typeof UpdateJobColumnValueBodySchema>;
+
 export const CreateJobBodySchema = z.object({
   title: z.string().trim().min(1, 'Título do job é obrigatório.').max(200),
   groupId: z.string().trim().min(1, 'groupId é obrigatório.'),
   description: z.string().trim().max(5000).nullable().optional(),
   status: JobStatusSchema.optional(),
-  priority: JobPrioritySchema.default('MEDIUM'),
+  priority: JobPrioritySchema.optional(),
   assigneeId: z.string().trim().min(1).nullable().optional(),
   sectorId: z.string().trim().min(1).nullable().optional(),
   startDate: nullableIsoDatetime.optional(),
@@ -328,6 +481,7 @@ export const UpdateJobBodySchema = z
     dueDate: nullableIsoDatetime.optional(),
     groupId: z.string().trim().min(1).optional(),
     position: z.number().optional(),
+    columnValues: z.record(z.string().trim().min(1), z.string().max(2000).nullable()).optional(),
   })
   .refine(
     (data) =>
@@ -340,7 +494,8 @@ export const UpdateJobBodySchema = z
       data.startDate !== undefined ||
       data.dueDate !== undefined ||
       data.groupId !== undefined ||
-      data.position !== undefined,
+      data.position !== undefined ||
+      data.columnValues !== undefined,
     { message: 'Informe ao menos um campo para atualização.' },
   );
 export type UpdateJobBody = z.infer<typeof UpdateJobBodySchema>;
@@ -442,6 +597,23 @@ export const BoardGroupResponseSchema = z.object({
 });
 export type BoardGroupResponse = z.infer<typeof BoardGroupResponseSchema>;
 
+export const BoardColumnResponseSchema = z.object({
+  column: BoardColumnItemSchema,
+});
+export type BoardColumnResponse = z.infer<typeof BoardColumnResponseSchema>;
+
+export const BoardLabelResponseSchema = z.object({
+  label: BoardLabelItemSchema,
+});
+export type BoardLabelResponse = z.infer<typeof BoardLabelResponseSchema>;
+
+export const DeleteBoardLabelResponseSchema = z.object({
+  deletedId: z.string(),
+  fallbackKey: z.string(),
+  reassignedJobsCount: z.number().int().nonnegative(),
+});
+export type DeleteBoardLabelResponse = z.infer<typeof DeleteBoardLabelResponseSchema>;
+
 export const JobResponseSchema = z.object({
   job: JobItemSchema,
 });
@@ -471,3 +643,25 @@ export const MyWorkResponseSchema = z.object({
   jobs: z.array(MyWorkJobItemSchema),
 });
 export type MyWorkResponse = z.infer<typeof MyWorkResponseSchema>;
+
+export function normalizeExternalUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed);
+  if (hasScheme && !/^https?:\/\//i.test(trimmed)) {
+    return null;
+  }
+
+  const candidate = hasScheme ? trimmed : `https://${trimmed}`;
+  if (/[\s\p{Cc}]/u.test(candidate)) {
+    return null;
+  }
+
+  const withoutScheme = candidate.replace(/^https?:\/\//i, '');
+  if (!withoutScheme || withoutScheme.startsWith('/')) {
+    return null;
+  }
+
+  return candidate;
+}

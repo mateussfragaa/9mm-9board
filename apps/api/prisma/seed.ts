@@ -1,10 +1,10 @@
 import {
-  PrismaClient,
-  type BoardType,
-  type JobPriority,
-  type JobStatus,
-  type StepStatus,
-} from '@prisma/client';
+  DEFAULT_BOARD_COLUMNS,
+  DEFAULT_BOARD_LABELS,
+  type DefaultJobPriority,
+  type DefaultJobStatus,
+} from '@9board/shared';
+import { PrismaClient, type BoardType, type StepStatus } from '@prisma/client';
 
 const prisma = new PrismaClient();
 
@@ -25,8 +25,8 @@ interface SeedJob {
   id: string;
   title: string;
   description: string;
-  status: JobStatus;
-  priority: JobPriority;
+  status: DefaultJobStatus;
+  priority: DefaultJobPriority;
   position: number;
   startOffsetDays: number;
   dueOffsetDays: number;
@@ -484,7 +484,55 @@ async function main(): Promise<void> {
     }
   }
 
-  console.log('[seed] Boards, grupos, jobs, subetapas e updates populados com sucesso.');
+  // Ensure all boards (seeded or pre-existing) have default columns and labels
+  const allBoards = await prisma.board.findMany({
+    select: {
+      id: true,
+      columns: { select: { id: true } },
+      labels: { select: { kind: true } },
+    },
+  });
+
+  for (const board of allBoards) {
+    if (board.columns.length === 0) {
+      await prisma.boardColumn.createMany({
+        data: DEFAULT_BOARD_COLUMNS.map((column) => ({
+          boardId: board.id,
+          name: column.name,
+          type: column.type,
+          position: column.position,
+        })),
+      });
+    }
+
+    const hasStatusLabels = board.labels.some((label) => label.kind === 'STATUS');
+    const hasPriorityLabels = board.labels.some((label) => label.kind === 'PRIORITY');
+
+    const missingLabels = DEFAULT_BOARD_LABELS.filter(
+      (label) =>
+        (label.kind === 'STATUS' && !hasStatusLabels) ||
+        (label.kind === 'PRIORITY' && !hasPriorityLabels),
+    );
+
+    if (missingLabels.length > 0) {
+      await prisma.boardLabel.createMany({
+        data: missingLabels.map((label) => ({
+          boardId: board.id,
+          kind: label.kind,
+          key: label.key,
+          label: label.label,
+          color: label.color,
+          position: label.position,
+          isDone: label.isDone,
+        })),
+        skipDuplicates: true,
+      });
+    }
+  }
+
+  console.log(
+    '[seed] Boards, grupos, colunas, etiquetas, jobs, subetapas e updates populados com sucesso.',
+  );
 }
 
 main()

@@ -1,12 +1,4 @@
-import {
-  JOB_PRIORITY_META,
-  JOB_PRIORITY_OPTIONS,
-  JOB_STATUS_META,
-  JOB_STATUS_OPTIONS,
-  type BoardUserSummary,
-  type JobPriority,
-  type JobStatus,
-} from '@9board/shared';
+import type { BoardLabelItem, BoardUserSummary, JobPriority, JobStatus } from '@9board/shared';
 import {
   ArrowRightLeft,
   ChevronDown,
@@ -20,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
-import { getContrastingTextColor } from '../board.utils';
+import { getBoardLabelsByKind, getContrastingTextColor } from '../board.utils';
 import { FloatingPopover } from './FloatingPopover';
 import { UserAvatar } from './UserAvatar';
 
@@ -34,6 +26,7 @@ interface BulkTargetGroup {
 interface BulkActionsBarProps {
   selectedCount: number;
   groups: BulkTargetGroup[];
+  labels: BoardLabelItem[];
   users: BoardUserSummary[];
   isSubmitting: boolean;
   onClearSelection: () => void;
@@ -49,6 +42,7 @@ type BulkPopoverKind = 'status' | 'priority' | 'assignee' | 'group' | null;
 export function BulkActionsBar({
   selectedCount,
   groups,
+  labels,
   users,
   isSubmitting,
   onClearSelection,
@@ -73,6 +67,9 @@ export function BulkActionsBar({
       (u) => u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q),
     );
   }, [users, userSearch]);
+
+  const statusLabels = useMemo(() => getBoardLabelsByKind(labels, 'STATUS'), [labels]);
+  const priorityLabels = useMemo(() => getBoardLabelsByKind(labels, 'PRIORITY'), [labels]);
 
   if (selectedCount <= 0) return null;
 
@@ -136,21 +133,20 @@ export function BulkActionsBar({
             <p className="px-2 py-1 text-[10px] font-semibold tracking-[0.08em] text-[#6B7280] uppercase">
               Definir status em massa
             </p>
-            {JOB_STATUS_OPTIONS.map((option) => {
-              const meta = JOB_STATUS_META[option.value];
-              const textColor = getContrastingTextColor(meta.color);
+            {statusLabels.map((option) => {
+              const textColor = getContrastingTextColor(option.color);
               return (
                 <button
-                  key={option.value}
+                  key={option.id}
                   type="button"
                   onClick={() => {
                     setOpenPopover(null);
-                    onBulkStatus(option.value);
+                    onBulkStatus(option.key);
                   }}
-                  style={{ backgroundColor: meta.color, color: textColor }}
+                  style={{ backgroundColor: option.color, color: textColor }}
                   className="flex w-full items-center justify-between rounded-md px-3 py-1.5 text-xs font-semibold transition-all hover:brightness-110"
                 >
-                  <span>{meta.label}</span>
+                  <span>{option.label}</span>
                 </button>
               );
             })}
@@ -185,28 +181,25 @@ export function BulkActionsBar({
             <p className="px-2 py-1 text-[10px] font-semibold tracking-[0.08em] text-[#6B7280] uppercase">
               Definir prioridade em massa
             </p>
-            {JOB_PRIORITY_OPTIONS.map((option) => {
-              const meta = JOB_PRIORITY_META[option.value];
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  onClick={() => {
-                    setOpenPopover(null);
-                    onBulkPriority(option.value);
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[#D1D5DB] transition-colors hover:bg-[#1D2024]"
-                >
-                  <span
-                    className="h-2.5 w-2.5 rounded-full"
-                    style={{ backgroundColor: meta.color }}
-                  />
-                  <span style={{ color: meta.color }} className="font-semibold">
-                    {meta.label}
-                  </span>
-                </button>
-              );
-            })}
+            {priorityLabels.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                onClick={() => {
+                  setOpenPopover(null);
+                  onBulkPriority(option.key);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[#D1D5DB] transition-colors hover:bg-[#1D2024]"
+              >
+                <span
+                  className="h-2.5 w-2.5 rounded-full"
+                  style={{ backgroundColor: option.color }}
+                />
+                <span style={{ color: option.color }} className="font-semibold">
+                  {option.label}
+                </span>
+              </button>
+            ))}
           </div>
         </FloatingPopover>
 

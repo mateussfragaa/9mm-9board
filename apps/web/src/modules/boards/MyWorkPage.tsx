@@ -22,7 +22,13 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ConfirmModal } from '../../features/admin/components/ConfirmModal';
 import { useAuth } from '../../features/auth';
 import { ApiError } from '../../lib/api';
-import { addDaysDateKey, extractDateKey, getTodayDateKey } from './board.utils';
+import {
+  addDaysDateKey,
+  extractDateKey,
+  getTodayDateKey,
+  isJobStatusDone,
+  mergeColumnValues,
+} from './board.utils';
 import {
   createJobStep,
   deleteJob,
@@ -75,7 +81,7 @@ function classifyJobUrgency(
   todayKey: string,
   weekEndKey: string,
 ): UrgencyBucketKey {
-  if (job.status === 'DONE') {
+  if (isJobStatusDone(job.status, job.board.labels)) {
     return 'completed';
   }
 
@@ -164,7 +170,7 @@ export function MyWorkPage({ users, onNavigateToBoard, onBoardsChanged }: MyWork
   const filteredJobs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return jobs.filter((job) => {
-      if (hideCompleted && job.status === 'DONE') {
+      if (hideCompleted && isJobStatusDone(job.status, job.board.labels)) {
         return false;
       }
       if (!q) return true;
@@ -207,7 +213,7 @@ export function MyWorkPage({ users, onNavigateToBoard, onBoardsChanged }: MyWork
     let active = 0;
 
     for (const job of jobs) {
-      if (job.status === 'DONE') {
+      if (isJobStatusDone(job.status, job.board.labels)) {
         completed += 1;
         continue;
       }
@@ -244,6 +250,9 @@ export function MyWorkPage({ users, onNavigateToBoard, onBoardsChanged }: MyWork
     setJobs((current) =>
       current.map((job) => {
         if (job.id !== jobId) return job;
+        const nextColumnValues = patch.columnValues
+          ? mergeColumnValues(job.columnValues, patch.columnValues)
+          : job.columnValues;
         return {
           ...job,
           ...(patch.title !== undefined ? { title: patch.title } : {}),
@@ -255,6 +264,7 @@ export function MyWorkPage({ users, onNavigateToBoard, onBoardsChanged }: MyWork
           ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
           ...(patch.groupId !== undefined ? { groupId: patch.groupId } : {}),
           ...(patch.position !== undefined ? { position: patch.position } : {}),
+          ...(patch.columnValues !== undefined ? { columnValues: nextColumnValues } : {}),
         };
       }),
     );
@@ -268,6 +278,7 @@ export function MyWorkPage({ users, onNavigateToBoard, onBoardsChanged }: MyWork
       ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
       ...(patch.groupId !== undefined ? { groupId: patch.groupId } : {}),
       ...(patch.position !== undefined ? { position: patch.position } : {}),
+      ...(patch.columnValues !== undefined ? { columnValues: patch.columnValues } : {}),
     };
 
     void updateJob(jobId, apiPayload)
@@ -895,6 +906,7 @@ export function MyWorkPage({ users, onNavigateToBoard, onBoardsChanged }: MyWork
                                 <td className="border-r border-[#26292E]/60 px-2 py-1.5">
                                   <StatusCell
                                     value={job.status}
+                                    labels={job.board.labels}
                                     onChange={(nextStatus) => {
                                       handleUpdateJob(job.id, { status: nextStatus });
                                     }}
@@ -905,6 +917,7 @@ export function MyWorkPage({ users, onNavigateToBoard, onBoardsChanged }: MyWork
                                 <td className="border-r border-[#26292E]/60 px-2 py-1.5">
                                   <PriorityCell
                                     value={job.priority}
+                                    labels={job.board.labels}
                                     onChange={(nextPriority) => {
                                       handleUpdateJob(job.id, { priority: nextPriority });
                                     }}
@@ -915,7 +928,7 @@ export function MyWorkPage({ users, onNavigateToBoard, onBoardsChanged }: MyWork
                                 <td className="border-r border-[#26292E]/60 px-2 py-1.5">
                                   <DueDateCell
                                     value={job.dueDate}
-                                    isCompleted={job.status === 'DONE'}
+                                    isCompleted={isJobStatusDone(job.status, job.board.labels)}
                                     onChange={(nextDueDate) => {
                                       handleUpdateJob(job.id, { dueDate: nextDueDate });
                                     }}
@@ -955,6 +968,8 @@ export function MyWorkPage({ users, onNavigateToBoard, onBoardsChanged }: MyWork
       <JobDetailsDrawer
         job={openJob}
         group={openJob?.group ?? null}
+        columns={openJob?.board.columns}
+        labels={openJob?.board.labels}
         users={users}
         isModalBlockingEscape={jobToDelete !== null}
         onClose={() => {

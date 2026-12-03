@@ -1,11 +1,13 @@
 import {
+  DEFAULT_BOARD_LABELS,
   JOB_PRIORITY_META,
   JOB_STATUS_META,
-  JOB_STATUSES,
   type BoardDetail,
+  type BoardLabelItem,
+  type BoardLabelKind,
+  type DefaultJobPriority,
+  type DefaultJobStatus,
   type JobItem,
-  type JobPriority,
-  type JobStatus,
 } from '@9board/shared';
 
 export const BOARD_PALETTE_COLORS = [
@@ -38,10 +40,37 @@ export type GroupByMode = 'group' | 'status' | 'priority' | 'assignee';
 
 export interface BoardFiltersState {
   search: string;
-  status: JobStatus | 'ALL';
-  priority: JobPriority | 'ALL';
+  /** 'ALL' or a status label key */
+  status: string;
+  /** 'ALL' or a priority label key */
+  priority: string;
   /** 'ALL', 'UNASSIGNED', or a user ID */
   assigneeId: string;
+}
+
+export function mergeColumnValues(
+  current: Record<string, string>,
+  patch: Record<string, string | null>,
+): Record<string, string> {
+  const map = new Map<string, string>(Object.entries(current));
+  for (const [colId, val] of Object.entries(patch)) {
+    if (val === null || val.trim() === '') {
+      map.delete(colId);
+    } else {
+      map.set(colId, val);
+    }
+  }
+  return Object.fromEntries(map);
+}
+
+export function omitColumnValue(
+  current: Record<string, string>,
+  columnId: string,
+): Record<string, string> {
+  if (!Object.prototype.hasOwnProperty.call(current, columnId)) {
+    return current;
+  }
+  return Object.fromEntries(Object.entries(current).filter(([key]) => key !== columnId));
 }
 
 export const INITIAL_BOARD_FILTERS: BoardFiltersState = {
@@ -177,7 +206,99 @@ export function matchesJobFilters(job: JobItem, filters: BoardFiltersState): boo
   return true;
 }
 
-const PRIORITY_DISPLAY_ORDER: JobPriority[] = ['URGENT', 'HIGH', 'MEDIUM', 'LOW'];
+export function getBoardLabelsByKind(
+  labels: ReadonlyArray<BoardLabelItem> | undefined,
+  kind: BoardLabelKind,
+): BoardLabelItem[] {
+  const filtered = (labels ?? [])
+    .filter((item) => item.kind === kind)
+    .slice()
+    .sort((a, b) => a.position - b.position || a.createdAt.localeCompare(b.createdAt));
+
+  if (filtered.length > 0) {
+    return filtered;
+  }
+
+  const nowIso = '1970-01-01T00:00:00.000Z';
+  return DEFAULT_BOARD_LABELS.filter((item) => item.kind === kind).map((item) => ({
+    id: `fallback-${kind}-${item.key}`,
+    boardId: 'fallback',
+    kind: item.kind,
+    key: item.key,
+    label: item.label,
+    color: item.color,
+    position: item.position,
+    isDone: item.isDone,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  }));
+}
+
+export function resolveLabelMeta(
+  labels: ReadonlyArray<BoardLabelItem> | undefined,
+  kind: BoardLabelKind,
+  key: string,
+): { key: string; label: string; color: string; isDone: boolean } {
+  const found = labels?.find((item) => item.kind === kind && item.key === key);
+  if (found) {
+    return {
+      key: found.key,
+      label: found.label,
+      color: found.color,
+      isDone: found.isDone,
+    };
+  }
+
+  if (kind === 'STATUS' && Object.prototype.hasOwnProperty.call(JOB_STATUS_META, key)) {
+    const fallback = JOB_STATUS_META[key as DefaultJobStatus];
+    return {
+      key,
+      label: fallback.label,
+      color: fallback.color,
+      isDone: key === 'DONE',
+    };
+  }
+
+  if (kind === 'PRIORITY' && Object.prototype.hasOwnProperty.call(JOB_PRIORITY_META, key)) {
+    const fallback = JOB_PRIORITY_META[key as DefaultJobPriority];
+    return {
+      key,
+      label: fallback.label,
+      color: fallback.color,
+      isDone: false,
+    };
+  }
+
+  return {
+    key,
+    label: key,
+    color: '#64748B',
+    isDone: key === 'DONE',
+  };
+}
+
+export function isJobStatusDone(
+  statusKey: string,
+  labels?: ReadonlyArray<BoardLabelItem>,
+): boolean {
+  return resolveLabelMeta(labels, 'STATUS', statusKey).isDone;
+}
+
+export function extractLinkDisplayLabel(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const host = parsed.hostname.replace(/^www\./i, '');
+    return host || url;
+  } catch {
+    return url;
+  }
+}
+
+export function formatCustomDateDisplay(dateKey: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey.trim());
+  if (!match) return dateKey;
+  return `${match[3] ?? ''}/${match[2] ?? ''}/${match[1] ?? ''}`;
+}
 
 export function buildBoardSections(
   board: BoardDetail,
@@ -201,33 +322,67 @@ export function buildBoardSections(
   );
 
   if (groupBy === 'status') {
-    return JOB_STATUSES.map((status) => {
-      const jobs = filteredJobs.filter((job) => job.status === status);
-      const meta = JOB_STATUS_META[status];
-      return {
-        id: `status:${status}`,
+    const statusLabels = getBoardLabelsByKind(board.labels, 'STATUS');
+    const knownKeys = new Set(statusLabels.map((l) => l.key));
+    const sections = statusLabels
+      .map((label) => ({
+        id: `status:${label.key}`,
+        title: label.label,
+        color: label.color,
+        isCollapsed: Boolean(virtualCollapsedMap[`status:${label.key}`]),
+        isRealGroup: false,
+        jobs: filteredJobs.filter((job) => job.status === label.key),
+      }))
+      .filter((section) => section.jobs.length > 0);
+
+    const orphanStatuses = Array.from(
+      new Set(filteredJobs.filter((j) => !knownKeys.has(j.status)).map((j) => j.status)),
+    );
+    for (const statusKey of orphanStatuses) {
+      const meta = resolveLabelMeta(board.labels, 'STATUS', statusKey);
+      sections.push({
+        id: `status:${statusKey}`,
         title: meta.label,
         color: meta.color,
-        isCollapsed: Boolean(virtualCollapsedMap[`status:${status}`]),
+        isCollapsed: Boolean(virtualCollapsedMap[`status:${statusKey}`]),
         isRealGroup: false,
-        jobs,
-      };
-    }).filter((section) => section.jobs.length > 0);
+        jobs: filteredJobs.filter((job) => job.status === statusKey),
+      });
+    }
+
+    return sections;
   }
 
   if (groupBy === 'priority') {
-    return PRIORITY_DISPLAY_ORDER.map((priority) => {
-      const jobs = filteredJobs.filter((job) => job.priority === priority);
-      const meta = JOB_PRIORITY_META[priority];
-      return {
-        id: `priority:${priority}`,
+    const priorityLabels = getBoardLabelsByKind(board.labels, 'PRIORITY');
+    const knownKeys = new Set(priorityLabels.map((l) => l.key));
+    const sections = priorityLabels
+      .map((label) => ({
+        id: `priority:${label.key}`,
+        title: label.label,
+        color: label.color,
+        isCollapsed: Boolean(virtualCollapsedMap[`priority:${label.key}`]),
+        isRealGroup: false,
+        jobs: filteredJobs.filter((job) => job.priority === label.key),
+      }))
+      .filter((section) => section.jobs.length > 0);
+
+    const orphanPriorities = Array.from(
+      new Set(filteredJobs.filter((j) => !knownKeys.has(j.priority)).map((j) => j.priority)),
+    );
+    for (const priorityKey of orphanPriorities) {
+      const meta = resolveLabelMeta(board.labels, 'PRIORITY', priorityKey);
+      sections.push({
+        id: `priority:${priorityKey}`,
         title: meta.label,
         color: meta.color,
-        isCollapsed: Boolean(virtualCollapsedMap[`priority:${priority}`]),
+        isCollapsed: Boolean(virtualCollapsedMap[`priority:${priorityKey}`]),
         isRealGroup: false,
-        jobs,
-      };
-    }).filter((section) => section.jobs.length > 0);
+        jobs: filteredJobs.filter((job) => job.priority === priorityKey),
+      });
+    }
+
+    return sections;
   }
 
   // groupBy === 'assignee'
