@@ -24,19 +24,21 @@ import { getContrastingTextColor, isJobStatusDone, resolveLabelMeta } from '../b
 import { AssigneeCell } from './AssigneeCell';
 import { CustomColumnCell } from './CustomColumnCell';
 import { DueDateCell } from './DueDateCell';
+import { EstimatedHoursCell } from './EstimatedHoursCell';
 import { JobStepsPanel } from './JobStepsPanel';
 import type { LabelManagementHandlers } from './LabelEditorPopover';
 import { PriorityCell } from './PriorityCell';
 import { StatusCell } from './StatusCell';
-import { UserAvatar } from './UserAvatar';
+import { AssigneeAvatarGroup } from './UserAvatar';
 
 export interface JobUpdatePatch {
   title?: string;
   description?: string | null;
   status?: JobStatus;
   priority?: JobPriority;
-  assigneeId?: string | null;
-  assignee?: BoardUserSummary | null;
+  assigneeIds?: string[];
+  assignees?: BoardUserSummary[];
+  estimatedHours?: number | null;
   startDate?: string | null;
   dueDate?: string | null;
   groupId?: string;
@@ -311,15 +313,15 @@ export function JobRow({
           </div>
         </td>
 
-        {/* Responsável */}
+        {/* Responsáveis */}
         <td className="border-r border-[#26292E]/60 px-2 py-1.5">
           <AssigneeCell
-            value={job.assignee}
+            value={job.assignees}
             users={users}
-            onChange={(user) => {
+            onChange={(nextAssignees) => {
               onUpdateJob(job.id, {
-                assigneeId: user ? user.id : null,
-                assignee: user,
+                assigneeIds: nextAssignees.map((u) => u.id),
+                assignees: nextAssignees,
               });
             }}
           />
@@ -366,6 +368,16 @@ export function JobRow({
           />
         </td>
 
+        {/* Horas Estimadas */}
+        <td className="border-r border-[#26292E]/60 px-2 py-1.5">
+          <EstimatedHoursCell
+            value={job.estimatedHours}
+            onChange={(nextHours) => {
+              onUpdateJob(job.id, { estimatedHours: nextHours });
+            }}
+          />
+        </td>
+
         {/* Colunas Customizáveis */}
         {columns.map((column) => (
           <td key={column.id} className="border-r border-[#26292E]/60 px-2 py-1.5">
@@ -399,7 +411,7 @@ export function JobRow({
 
       {isExpanded && !isDragging && (
         <tr className="border-b border-[#26292E]">
-          <td colSpan={6 + columns.length} className="p-0">
+          <td colSpan={7 + columns.length} className="p-0">
             <JobStepsPanel
               jobId={job.id}
               steps={job.steps}
@@ -436,14 +448,11 @@ export function JobDragOverlay({ job, groupColor, labels }: JobDragOverlayProps)
       <span className="min-w-0 flex-1 truncate text-xs font-semibold text-[#F3F4F6]">
         {job.title}
       </span>
-      {job.assignee && (
-        <UserAvatar
-          id={job.assignee.id}
-          name={job.assignee.name}
-          avatarUrl={job.assignee.avatarUrl}
-          size="xs"
-        />
-      )}
+      <AssigneeAvatarGroup
+        assignees={job.assignees}
+        size="xs"
+        ringClassName="ring-2 ring-[#1D2024]"
+      />
       <span
         style={{ backgroundColor: statusMeta.color, color: statusTextColor }}
         className="shrink-0 rounded-md px-2.5 py-1 text-[11px] font-semibold"

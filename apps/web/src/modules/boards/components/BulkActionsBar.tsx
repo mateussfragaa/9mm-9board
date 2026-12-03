@@ -1,6 +1,7 @@
 import type { BoardLabelItem, BoardUserSummary, JobPriority, JobStatus } from '@9board/shared';
 import {
   ArrowRightLeft,
+  Check,
   ChevronDown,
   CircleDot,
   Flag,
@@ -32,7 +33,7 @@ interface BulkActionsBarProps {
   onClearSelection: () => void;
   onBulkStatus: (status: JobStatus) => void;
   onBulkPriority: (priority: JobPriority) => void;
-  onBulkAssignee: (user: BoardUserSummary | null) => void;
+  onBulkAssignees: (users: BoardUserSummary[]) => void;
   onBulkMoveToGroup: (groupId: string) => void;
   onRequestBulkDelete: () => void;
 }
@@ -48,17 +49,23 @@ export function BulkActionsBar({
   onClearSelection,
   onBulkStatus,
   onBulkPriority,
-  onBulkAssignee,
+  onBulkAssignees,
   onBulkMoveToGroup,
   onRequestBulkDelete,
 }: BulkActionsBarProps) {
   const [openPopover, setOpenPopover] = useState<BulkPopoverKind>(null);
   const [userSearch, setUserSearch] = useState('');
+  const [draftAssignees, setDraftAssignees] = useState<BoardUserSummary[]>([]);
 
   const statusBtnRef = useRef<HTMLButtonElement | null>(null);
   const priorityBtnRef = useRef<HTMLButtonElement | null>(null);
   const assigneeBtnRef = useRef<HTMLButtonElement | null>(null);
   const groupBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  const draftAssigneeIds = useMemo(
+    () => new Set(draftAssignees.map((u) => u.id)),
+    [draftAssignees],
+  );
 
   const filteredUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
@@ -210,12 +217,13 @@ export function BulkActionsBar({
           disabled={isSubmitting}
           onClick={() => {
             setUserSearch('');
+            setDraftAssignees([]);
             setOpenPopover((prev) => (prev === 'assignee' ? null : 'assignee'));
           }}
           className="inline-flex items-center gap-1.5 rounded-lg border border-[#26292E] bg-[#0E1012] px-2.5 py-1.5 text-xs font-medium text-[#E5E7EB] transition-colors hover:border-[#FACC15]/50 hover:text-[#FACC15] disabled:opacity-50"
         >
           <UserPlus className="h-3.5 w-3.5 text-[#9CA3AF]" />
-          <span>Atribuir Responsável</span>
+          <span>Atribuir Responsáveis</span>
           <ChevronDown className="h-3 w-3 opacity-60" />
         </button>
 
@@ -226,7 +234,7 @@ export function BulkActionsBar({
             setOpenPopover(null);
           }}
           align="center"
-          minWidth={248}
+          minWidth={268}
         >
           <div className="space-y-1.5 p-1">
             <div className="relative">
@@ -248,12 +256,12 @@ export function BulkActionsBar({
                 type="button"
                 onClick={() => {
                   setOpenPopover(null);
-                  onBulkAssignee(null);
+                  onBulkAssignees([]);
                 }}
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-[#FCA5A5] transition-colors hover:bg-[#EF4444]/10"
               >
                 <UserMinus className="h-3.5 w-3.5 shrink-0" />
-                <span>Remover responsável</span>
+                <span>Limpar responsáveis</span>
               </button>
 
               <div className="my-1 border-t border-[#26292E]" />
@@ -263,24 +271,59 @@ export function BulkActionsBar({
                   Nenhum usuário encontrado.
                 </p>
               ) : (
-                filteredUsers.map((u) => (
-                  <button
-                    key={u.id}
-                    type="button"
-                    onClick={() => {
-                      setOpenPopover(null);
-                      onBulkAssignee(u);
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[#D1D5DB] transition-colors hover:bg-[#1D2024]"
-                  >
-                    <UserAvatar id={u.id} name={u.name} avatarUrl={u.avatarUrl} size="sm" />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-xs font-medium text-[#F3F4F6]">{u.name}</p>
-                      <p className="truncate text-[10px] text-[#6B7280]">{u.email}</p>
-                    </div>
-                  </button>
-                ))
+                filteredUsers.map((u) => {
+                  const isSelected = draftAssigneeIds.has(u.id);
+                  return (
+                    <button
+                      key={u.id}
+                      type="button"
+                      onClick={() => {
+                        setDraftAssignees((prev) =>
+                          isSelected ? prev.filter((item) => item.id !== u.id) : [...prev, u],
+                        );
+                      }}
+                      className={`flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors ${
+                        isSelected
+                          ? 'bg-[#1D2024] text-[#F3F4F6]'
+                          : 'text-[#D1D5DB] hover:bg-[#1D2024]/70'
+                      }`}
+                    >
+                      <span
+                        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
+                          isSelected
+                            ? 'border-[#FACC15] bg-[#FACC15] text-[#0E1012]'
+                            : 'border-[#3A3F47] bg-[#0E1012] text-transparent'
+                        }`}
+                      >
+                        {isSelected && <Check className="h-3 w-3 stroke-[3]" />}
+                      </span>
+                      <UserAvatar id={u.id} name={u.name} avatarUrl={u.avatarUrl} size="sm" />
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-xs font-medium text-[#F3F4F6]">{u.name}</p>
+                        <p className="truncate text-[10px] text-[#6B7280]">{u.email}</p>
+                      </div>
+                    </button>
+                  );
+                })
               )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-t border-[#26292E] pt-1.5">
+              <span className="px-1 text-[10px] text-[#9CA3AF] tabular-nums">
+                {draftAssignees.length}{' '}
+                {draftAssignees.length === 1 ? 'selecionado' : 'selecionados'}
+              </span>
+              <button
+                type="button"
+                disabled={draftAssignees.length === 0}
+                onClick={() => {
+                  setOpenPopover(null);
+                  onBulkAssignees(draftAssignees);
+                }}
+                className="rounded-md bg-[#FACC15] px-3 py-1 text-xs font-semibold text-[#0E1012] transition-colors hover:bg-[#EAB308] disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                Aplicar
+              </button>
             </div>
           </div>
         </FloatingPopover>

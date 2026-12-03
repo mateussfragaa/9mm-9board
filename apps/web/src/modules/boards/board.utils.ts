@@ -191,6 +191,12 @@ export function getDueDateState(isoString: string | null, isCompleted: boolean):
   return 'upcoming';
 }
 
+export function formatEstimatedHours(hours: number | null): string {
+  if (hours === null) return '';
+  if (Number.isInteger(hours)) return `${String(hours)}h`;
+  return `${String(Number(hours.toFixed(2)))}h`;
+}
+
 export function matchesJobFilters(job: JobItem, filters: BoardFiltersState): boolean {
   const query = filters.search.trim().toLowerCase();
   if (query.length > 0 && !job.title.toLowerCase().includes(query)) {
@@ -203,8 +209,11 @@ export function matchesJobFilters(job: JobItem, filters: BoardFiltersState): boo
     return false;
   }
   if (filters.assigneeId === 'UNASSIGNED') {
-    if (job.assigneeId !== null) return false;
-  } else if (filters.assigneeId !== 'ALL' && job.assigneeId !== filters.assigneeId) {
+    if (job.assignees.length > 0) return false;
+  } else if (
+    filters.assigneeId !== 'ALL' &&
+    !job.assignees.some((assignee) => assignee.id === filters.assigneeId)
+  ) {
     return false;
   }
   return true;
@@ -394,19 +403,21 @@ export function buildBoardSections(
   const unassignedJobs: JobItem[] = [];
 
   for (const job of filteredJobs) {
-    if (!job.assignee) {
+    if (job.assignees.length === 0) {
       unassignedJobs.push(job);
       continue;
     }
-    const existing = byAssignee.get(job.assignee.id);
-    if (existing) {
-      existing.jobs.push(job);
-    } else {
-      byAssignee.set(job.assignee.id, {
-        name: job.assignee.name,
-        color: getAvatarAccentColor(job.assignee.id),
-        jobs: [job],
-      });
+    for (const assignee of job.assignees) {
+      const existing = byAssignee.get(assignee.id);
+      if (existing) {
+        existing.jobs.push(job);
+      } else {
+        byAssignee.set(assignee.id, {
+          name: assignee.name,
+          color: getAvatarAccentColor(assignee.id),
+          jobs: [job],
+        });
+      }
     }
   }
 
@@ -861,22 +872,24 @@ export function buildBoardDashboardData(
         }
       }
 
-      if (job.assignee) {
-        let row = workloadByUser.get(job.assignee.id);
-        if (!row) {
-          row = {
-            key: job.assignee.id,
-            user: job.assignee,
-            label: job.assignee.name,
-            total: 0,
-            overdueCount: 0,
-            statusCounts: {},
-          };
-          workloadByUser.set(job.assignee.id, row);
+      if (job.assignees.length > 0) {
+        for (const assignee of job.assignees) {
+          let row = workloadByUser.get(assignee.id);
+          if (!row) {
+            row = {
+              key: assignee.id,
+              user: assignee,
+              label: assignee.name,
+              total: 0,
+              overdueCount: 0,
+              statusCounts: {},
+            };
+            workloadByUser.set(assignee.id, row);
+          }
+          row.total += 1;
+          if (isOverdue) row.overdueCount += 1;
+          row.statusCounts[job.status] = (row.statusCounts[job.status] ?? 0) + 1;
         }
-        row.total += 1;
-        if (isOverdue) row.overdueCount += 1;
-        row.statusCounts[job.status] = (row.statusCounts[job.status] ?? 0) + 1;
       } else {
         if (!unassignedRow) {
           unassignedRow = {
@@ -1416,13 +1429,17 @@ export function buildBoardTimelineData(
       userMap.set(u.id, u);
     }
     for (const entry of scheduledEntries) {
-      if (entry.job.assignee && !userMap.has(entry.job.assignee.id)) {
-        userMap.set(entry.job.assignee.id, entry.job.assignee);
+      for (const assignee of entry.job.assignees) {
+        if (!userMap.has(assignee.id)) {
+          userMap.set(assignee.id, assignee);
+        }
       }
     }
     for (const unsched of unscheduledJobs) {
-      if (unsched.job.assignee && !userMap.has(unsched.job.assignee.id)) {
-        userMap.set(unsched.job.assignee.id, unsched.job.assignee);
+      for (const assignee of unsched.job.assignees) {
+        if (!userMap.has(assignee.id)) {
+          userMap.set(assignee.id, assignee);
+        }
       }
     }
 
@@ -1430,12 +1447,14 @@ export function buildBoardTimelineData(
     const unassignedEntries: ScheduledJobEntry[] = [];
 
     for (const entry of scheduledEntries) {
-      if (entry.job.assigneeId) {
-        const list = entriesByUserId.get(entry.job.assigneeId);
-        if (list) {
-          list.push(entry);
-        } else {
-          entriesByUserId.set(entry.job.assigneeId, [entry]);
+      if (entry.job.assignees.length > 0) {
+        for (const assignee of entry.job.assignees) {
+          const list = entriesByUserId.get(assignee.id);
+          if (list) {
+            list.push(entry);
+          } else {
+            entriesByUserId.set(assignee.id, [entry]);
+          }
         }
       } else {
         unassignedEntries.push(entry);
@@ -1486,7 +1505,7 @@ export function buildBoardTimelineData(
 
     const hasUnassignedScheduled = unassignedEntries.length > 0;
     const hasUnassignedInBoard = board.groups.some((g) =>
-      g.jobs.some((j) => j.assigneeId === null && matchesJobFilters(j, filters)),
+      g.jobs.some((j) => j.assignees.length === 0 && matchesJobFilters(j, filters)),
     );
 
     if (

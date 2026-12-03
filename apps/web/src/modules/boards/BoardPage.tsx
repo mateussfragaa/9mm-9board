@@ -149,6 +149,7 @@ export function BoardPage({
 
   const firstQuickAddInputRef = useRef<HTMLInputElement | null>(null);
   const lastHandledQuickAddSignalRef = useRef(0);
+  const latestJobMutationSeqRef = useRef<Map<string, number>>(new Map());
   const [kanbanQuickAddSignal, setKanbanQuickAddSignal] = useState(0);
 
   const sensors = useSensors(
@@ -800,15 +801,17 @@ export function BoardPage({
     );
     const nextPosition = options?.position ?? maxPos + 1;
 
-    const optimisticAssignee =
+    const optimisticAssignees: BoardUserSummary[] =
       !canManageStructure && currentUser
-        ? {
-            id: currentUser.id,
-            name: currentUser.name,
-            email: currentUser.email,
-            avatarUrl: currentUser.avatarUrl,
-          }
-        : null;
+        ? [
+            {
+              id: currentUser.id,
+              name: currentUser.name,
+              email: currentUser.email,
+              avatarUrl: currentUser.avatarUrl,
+            },
+          ]
+        : [];
 
     const optimisticJob: JobItem = {
       id: tempId,
@@ -818,8 +821,8 @@ export function BoardPage({
       description: null,
       status: inferredStatus,
       priority: defaultPriority,
-      assigneeId: optimisticAssignee?.id ?? null,
-      assignee: optimisticAssignee,
+      assignees: optimisticAssignees,
+      estimatedHours: null,
       sectorId: null,
       sector: null,
       startDate: null,
@@ -932,6 +935,9 @@ export function BoardPage({
   function handleUpdateJob(jobId: string, patch: JobUpdatePatch) {
     if (!board) return;
     const snapshot = board;
+    const mutationSeq = (latestJobMutationSeqRef.current.get(jobId) ?? 0) + 1;
+    latestJobMutationSeqRef.current.set(jobId, mutationSeq);
+
     let previousJob: JobItem | null = null;
     for (const group of board.groups) {
       const match = group.jobs.find((j) => j.id === jobId);
@@ -959,8 +965,8 @@ export function BoardPage({
             ...(patch.description !== undefined ? { description: patch.description } : {}),
             ...(patch.status !== undefined ? { status: patch.status } : {}),
             ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
-            ...(patch.assigneeId !== undefined ? { assigneeId: patch.assigneeId } : {}),
-            ...(patch.assignee !== undefined ? { assignee: patch.assignee } : {}),
+            ...(patch.assignees !== undefined ? { assignees: patch.assignees } : {}),
+            ...(patch.estimatedHours !== undefined ? { estimatedHours: patch.estimatedHours } : {}),
             ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
             ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
             ...(patch.groupId !== undefined ? { groupId: patch.groupId } : {}),
@@ -1009,7 +1015,8 @@ export function BoardPage({
       ...(patch.description !== undefined ? { description: patch.description } : {}),
       ...(patch.status !== undefined ? { status: patch.status } : {}),
       ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
-      ...(patch.assigneeId !== undefined ? { assigneeId: patch.assigneeId } : {}),
+      ...(patch.assigneeIds !== undefined ? { assigneeIds: patch.assigneeIds } : {}),
+      ...(patch.estimatedHours !== undefined ? { estimatedHours: patch.estimatedHours } : {}),
       ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
       ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
       ...(patch.groupId !== undefined ? { groupId: patch.groupId } : {}),
@@ -1019,6 +1026,9 @@ export function BoardPage({
 
     void updateJob(jobId, apiPayload)
       .then((res) => {
+        if (latestJobMutationSeqRef.current.get(jobId) !== mutationSeq) {
+          return;
+        }
         setBoard((current) => {
           if (!current) return current;
           const serverJob = res.job;
@@ -1050,6 +1060,10 @@ export function BoardPage({
         });
       })
       .catch((err: unknown) => {
+        if (latestJobMutationSeqRef.current.get(jobId) !== mutationSeq) {
+          pushToast('error', getErrorMessage(err, 'Erro ao atualizar job.'));
+          return;
+        }
         if (previousJob) {
           const restored = previousJob;
           setBoard((current) => {
@@ -1630,18 +1644,18 @@ export function BoardPage({
     );
   }
 
-  function handleBulkAssignee(user: BoardUserSummary | null) {
-    const assigneeId = user ? user.id : null;
+  function handleBulkAssignees(nextAssignees: BoardUserSummary[]) {
+    const assigneeIds = nextAssignees.map((u) => u.id);
     void executeBulkAction(
-      (jobIds) => ({ jobIds, action: 'updateAssignee', assigneeId }),
+      (jobIds) => ({ jobIds, action: 'updateAssignee', assigneeIds }),
       (prev, idsSet) => ({
         ...prev,
         groups: prev.groups.map((g) => ({
           ...g,
-          jobs: g.jobs.map((j) => (idsSet.has(j.id) ? { ...j, assigneeId, assignee: user } : j)),
+          jobs: g.jobs.map((j) => (idsSet.has(j.id) ? { ...j, assignees: nextAssignees } : j)),
         })),
       }),
-      'Erro ao atribuir responsável aos jobs selecionados.',
+      'Erro ao atribuir responsáveis aos jobs selecionados.',
     );
   }
 
@@ -1960,7 +1974,7 @@ export function BoardPage({
         }}
         onBulkStatus={handleBulkStatus}
         onBulkPriority={handleBulkPriority}
-        onBulkAssignee={handleBulkAssignee}
+        onBulkAssignees={handleBulkAssignees}
         onBulkMoveToGroup={handleBulkMoveToGroup}
         onRequestBulkDelete={() => {
           setIsBulkDeleteConfirmOpen(true);

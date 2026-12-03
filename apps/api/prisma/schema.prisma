@@ -71,7 +71,7 @@ model User {
   auditLogs         AuditLog[]         @relation("AuditActor")
   updatedSettings   WorkspaceSetting[] @relation("SettingUpdatedBy")
   createdBoards     Board[]            @relation("BoardCreatedBy")
-  assignedJobs      Job[]              @relation("JobAssignee")
+  jobAssignments    JobAssignee[]      @relation("JobAssignees")
   createdJobs       Job[]              @relation("JobCreatedBy")
   assignedJobSteps  JobStep[]          @relation("JobStepAssignee")
   jobUpdates        JobUpdate[]        @relation("JobUpdateAuthor")
@@ -240,25 +240,25 @@ model BoardGroup {
 }
 
 model Job {
-  id          String    @id @default(cuid())
-  boardId     String    @map("board_id")
-  groupId     String    @map("group_id")
-  title       String
-  description String?   @db.Text
-  status      String    @default("BACKLOG")
-  priority    String    @default("MEDIUM")
-  assigneeId  String?   @map("assignee_id")
-  sectorId    String?   @map("sector_id")
-  startDate   DateTime? @map("start_date")
-  dueDate     DateTime? @map("due_date")
-  position    Float     @default(0)
-  createdById String    @map("created_by_id")
-  createdAt   DateTime  @default(now()) @map("created_at")
-  updatedAt   DateTime  @updatedAt @map("updated_at")
+  id             String    @id @default(cuid())
+  boardId        String    @map("board_id")
+  groupId        String    @map("group_id")
+  title          String
+  description    String?   @db.Text
+  status         String    @default("BACKLOG")
+  priority       String    @default("MEDIUM")
+  estimatedHours Float?    @map("estimated_hours")
+  sectorId       String?   @map("sector_id")
+  startDate      DateTime? @map("start_date")
+  dueDate        DateTime? @map("due_date")
+  position       Float     @default(0)
+  createdById    String    @map("created_by_id")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
 
   board        Board            @relation(fields: [boardId], references: [id], onDelete: Cascade)
   group        BoardGroup       @relation(fields: [groupId], references: [id], onDelete: Cascade)
-  assignee     User?            @relation("JobAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  assignees    JobAssignee[]
   sector       Group?           @relation("JobSector", fields: [sectorId], references: [id], onDelete: SetNull)
   createdBy    User             @relation("JobCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
   steps        JobStep[]
@@ -269,10 +269,22 @@ model Job {
   @@index([groupId, position])
   @@index([status])
   @@index([priority])
-  @@index([assigneeId])
   @@index([sectorId])
   @@index([createdById])
   @@map("jobs")
+}
+
+model JobAssignee {
+  jobId      String   @map("job_id")
+  userId     String   @map("user_id")
+  assignedAt DateTime @default(now()) @map("assigned_at")
+
+  job  Job  @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  user User @relation("JobAssignees", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([jobId, userId])
+  @@index([userId])
+  @@map("job_assignees")
 }
 
 model JobColumnValue {

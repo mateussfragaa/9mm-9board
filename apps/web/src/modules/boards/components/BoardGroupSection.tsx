@@ -523,8 +523,8 @@ export function BoardGroupSection({
   const jobsCountLabel =
     section.jobs.length === 1 ? '1 job' : `${String(section.jobs.length)} jobs`;
 
-  const totalColumnsCount = 6 + columns.length;
-  const tableMinWidth = 920 + columns.length * 160;
+  const totalColumnsCount = 7 + columns.length;
+  const tableMinWidth = 1008 + columns.length * 160;
 
   const rowNodes =
     section.jobs.length === 0 ? (
@@ -801,6 +801,7 @@ export function BoardGroupSection({
                 <col className="w-[152px]" />
                 <col className="w-[130px]" />
                 <col className="w-[104px]" />
+                <col className="w-[88px]" />
                 {columns.map((column) => (
                   <col
                     key={column.id}
@@ -848,12 +849,13 @@ export function BoardGroupSection({
                       <span className="pl-1">Job</span>
                     </div>
                   </th>
-                  <th className="border-r border-[#26292E]/60 px-3 py-2.5">Responsável</th>
+                  <th className="border-r border-[#26292E]/60 px-3 py-2.5">Responsáveis</th>
                   <th className="border-r border-[#26292E]/60 px-3 py-2.5 text-center">Status</th>
                   <th className="border-r border-[#26292E]/60 px-3 py-2.5 text-center">
                     Prioridade
                   </th>
                   <th className="border-r border-[#26292E]/60 px-3 py-2.5 text-center">Prazo</th>
+                  <th className="border-r border-[#26292E]/60 px-3 py-2.5 text-center">Horas</th>
                   {columns.map((column, colIdx) => (
                     <CustomColumnHeader
                       key={column.id}

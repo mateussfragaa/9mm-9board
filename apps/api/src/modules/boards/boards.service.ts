@@ -60,7 +60,7 @@ export interface ActorContext {
 
 function buildVisibleJobWhere(userId: string): Prisma.JobWhereInput {
   return {
-    OR: [{ assigneeId: userId }, { steps: { some: { assigneeId: userId } } }],
+    OR: [{ assignees: { some: { userId } } }, { steps: { some: { assigneeId: userId } } }],
   };
 }
 
@@ -88,7 +88,9 @@ async function ensureJobAccess(
     select: {
       id: true,
       boardId: true,
-      assigneeId: true,
+      assignees: {
+        select: { userId: true },
+      },
       steps: {
         select: { assigneeId: true },
       },
@@ -101,7 +103,8 @@ async function ensureJobAccess(
 
   if (!isManagerRole(actor.role)) {
     const hasAccess =
-      job.assigneeId === actor.id || job.steps.some((step) => step.assigneeId === actor.id);
+      job.assignees.some((assignee) => assignee.userId === actor.id) ||
+      job.steps.some((step) => step.assigneeId === actor.id);
     if (!hasAccess) {
       throw new HttpError(403, 'FORBIDDEN', 'Você não tem permissão para acessar este job.');
     }
@@ -117,7 +120,9 @@ async function ensureStepAccess(stepId: string, actor: ActorContext): Promise<vo
       id: true,
       job: {
         select: {
-          assigneeId: true,
+          assignees: {
+            select: { userId: true },
+          },
           steps: {
             select: { assigneeId: true },
           },
@@ -132,7 +137,7 @@ async function ensureStepAccess(stepId: string, actor: ActorContext): Promise<vo
 
   if (!isManagerRole(actor.role)) {
     const hasAccess =
-      existing.job.assigneeId === actor.id ||
+      existing.job.assignees.some((assignee) => assignee.userId === actor.id) ||
       existing.job.steps.some((step) => step.assigneeId === actor.id);
     if (!hasAccess) {
       throw new HttpError(403, 'FORBIDDEN', 'Você não tem permissão para alterar esta subetapa.');
@@ -148,6 +153,36 @@ async function ensureUserExists(userId: string): Promise<void> {
   if (!user) {
     throw new HttpError(404, 'USER_NOT_FOUND', 'Usuário responsável não encontrado.');
   }
+}
+
+async function ensureUsersExist(userIds: string[]): Promise<void> {
+  const uniqueIds = Array.from(new Set(userIds));
+  if (uniqueIds.length === 0) return;
+
+  const found = await prisma.user.findMany({
+    where: { id: { in: uniqueIds } },
+    select: { id: true },
+  });
+  if (found.length !== uniqueIds.length) {
+    throw new HttpError(
+      404,
+      'USER_NOT_FOUND',
+      'Um ou mais usuários responsáveis não foram encontrados.',
+    );
+  }
+}
+
+function resolveInputAssigneeIds(
+  assigneeIds: string[] | undefined,
+  assigneeId: string | null | undefined,
+): string[] | undefined {
+  if (assigneeIds !== undefined) {
+    return Array.from(new Set(assigneeIds));
+  }
+  if (assigneeId !== undefined) {
+    return assigneeId === null ? [] : [assigneeId];
+  }
+  return undefined;
 }
 
 async function ensureBoardExists(boardId: string): Promise<void> {
@@ -351,7 +386,11 @@ function buildJobFilterWhere(query: GetBoardQuery): Prisma.JobWhereInput {
     where.priority = query.priority;
   }
   if (query.assigneeId) {
-    where.assigneeId = query.assigneeId;
+    if (query.assigneeId === 'UNASSIGNED') {
+      where.assignees = { none: {} };
+    } else {
+      where.assignees = { some: { userId: query.assigneeId } };
+    }
   }
   if (query.search) {
     where.OR = [
@@ -886,11 +925,12 @@ export async function createJob(
 
   await ensureBoardAccess(boardId, actor);
 
-  const resolvedAssigneeId =
-    body.assigneeId !== undefined ? body.assigneeId : isManagerRole(actor.role) ? null : actor.id;
+  const inputAssigneeIds = resolveInputAssigneeIds(body.assigneeIds, body.assigneeId);
+  const resolvedAssigneeIds =
+    inputAssigneeIds !== undefined ? inputAssigneeIds : isManagerRole(actor.role) ? [] : [actor.id];
 
-  if (resolvedAssigneeId) {
-    await ensureUserExists(resolvedAssigneeId);
+  if (resolvedAssigneeIds.length > 0) {
+    await ensureUsersExist(resolvedAssigneeIds);
   }
   if (body.sectorId) {
     await ensureSectorExists(body.sectorId);
@@ -947,12 +987,19 @@ export async function createJob(
       description: body.description ?? null,
       status,
       priority,
-      assigneeId: resolvedAssigneeId,
+      estimatedHours: body.estimatedHours ?? null,
       sectorId: body.sectorId ?? null,
       startDate: body.startDate ? new Date(body.startDate) : null,
       dueDate: body.dueDate ? new Date(body.dueDate) : null,
       position,
       createdById: actor.id,
+      ...(resolvedAssigneeIds.length > 0
+        ? {
+            assignees: {
+              create: resolvedAssigneeIds.map((userId) => ({ userId })),
+            },
+          }
+        : {}),
     },
     include: jobFullInclude,
   });
@@ -983,6 +1030,7 @@ export async function updateJob(
   }
 
   const targetBoardId = nextBoardId ?? existing.boardId;
+  const nextAssigneeIds = resolveInputAssigneeIds(body.assigneeIds, body.assigneeId);
 
   if (body.status !== undefined) {
     await validateBoardLabelKey(targetBoardId, 'STATUS', body.status);
@@ -990,8 +1038,8 @@ export async function updateJob(
   if (body.priority !== undefined) {
     await validateBoardLabelKey(targetBoardId, 'PRIORITY', body.priority);
   }
-  if (body.assigneeId !== undefined && body.assigneeId !== null) {
-    await ensureUserExists(body.assigneeId);
+  if (nextAssigneeIds !== undefined && nextAssigneeIds.length > 0) {
+    await ensureUsersExist(nextAssigneeIds);
   }
   if (body.sectorId !== undefined && body.sectorId !== null) {
     await ensureSectorExists(body.sectorId);
@@ -1002,6 +1050,21 @@ export async function updateJob(
       await upsertJobColumnValues(tx, jobId, targetBoardId, body.columnValues);
     }
 
+    if (nextAssigneeIds !== undefined) {
+      await tx.jobAssignee.deleteMany({
+        where: {
+          jobId,
+          ...(nextAssigneeIds.length > 0 ? { userId: { notIn: nextAssigneeIds } } : {}),
+        },
+      });
+      if (nextAssigneeIds.length > 0) {
+        await tx.jobAssignee.createMany({
+          data: nextAssigneeIds.map((userId) => ({ jobId, userId })),
+          skipDuplicates: true,
+        });
+      }
+    }
+
     return tx.job.update({
       where: { id: jobId },
       data: {
@@ -1009,7 +1072,7 @@ export async function updateJob(
         ...(body.description !== undefined ? { description: body.description } : {}),
         ...(body.status !== undefined ? { status: body.status } : {}),
         ...(body.priority !== undefined ? { priority: body.priority } : {}),
-        ...(body.assigneeId !== undefined ? { assigneeId: body.assigneeId } : {}),
+        ...(body.estimatedHours !== undefined ? { estimatedHours: body.estimatedHours } : {}),
         ...(body.sectorId !== undefined ? { sectorId: body.sectorId } : {}),
         ...(body.startDate !== undefined
           ? { startDate: body.startDate ? new Date(body.startDate) : null }
@@ -1102,12 +1165,43 @@ export async function bulkUpdateJobs(body: BulkJobsBody, actor: ActorContext): P
     }
 
     case 'updateAssignee': {
-      if (body.assigneeId !== null) {
-        await ensureUserExists(body.assigneeId);
+      const nextAssigneeIds = resolveInputAssigneeIds(body.assigneeIds, body.assigneeId) ?? [];
+      if (nextAssigneeIds.length > 0) {
+        await ensureUsersExist(nextAssigneeIds);
       }
+
+      return prisma.$transaction(async (tx) => {
+        const existingJobs = await tx.job.findMany({
+          where: { id: { in: uniqueIds } },
+          select: { id: true },
+        });
+        const existingJobIds = existingJobs.map((j) => j.id);
+        if (existingJobIds.length === 0) return 0;
+
+        await tx.jobAssignee.deleteMany({
+          where: {
+            jobId: { in: existingJobIds },
+            ...(nextAssigneeIds.length > 0 ? { userId: { notIn: nextAssigneeIds } } : {}),
+          },
+        });
+
+        if (nextAssigneeIds.length > 0) {
+          await tx.jobAssignee.createMany({
+            data: existingJobIds.flatMap((jobId) =>
+              nextAssigneeIds.map((userId) => ({ jobId, userId })),
+            ),
+            skipDuplicates: true,
+          });
+        }
+
+        return existingJobIds.length;
+      });
+    }
+
+    case 'updateEstimatedHours': {
       const result = await prisma.job.updateMany({
         where: { id: { in: uniqueIds } },
-        data: { assigneeId: body.assigneeId },
+        data: { estimatedHours: body.estimatedHours },
       });
       return result.count;
     }

@@ -20,6 +20,7 @@ import { createJobUpdate, deleteJobUpdate, listJobUpdates } from '../boards.api'
 import { AssigneeCell } from './AssigneeCell';
 import { CustomColumnCell } from './CustomColumnCell';
 import { DueDateCell } from './DueDateCell';
+import { EstimatedHoursCell } from './EstimatedHoursCell';
 import type { JobUpdatePatch, StepUpdatePatch } from './JobRow';
 import { JobStepsPanel } from './JobStepsPanel';
 import type { LabelManagementHandlers } from './LabelEditorPopover';
@@ -521,18 +522,31 @@ export function JobDetailsDrawer({
               />
             </div>
 
-            <div className="col-span-2 space-y-1">
+            <div className="space-y-1">
               <span className="block px-0.5 text-[10px] font-semibold tracking-[0.06em] text-[#6B7280] uppercase">
-                Responsável
+                Responsáveis
               </span>
               <AssigneeCell
-                value={jobForRender.assignee}
+                value={jobForRender.assignees}
                 users={users}
-                onChange={(user) => {
+                onChange={(nextAssignees) => {
                   onUpdateJob(jobForRender.id, {
-                    assigneeId: user ? user.id : null,
-                    assignee: user,
+                    assigneeIds: nextAssignees.map((u) => u.id),
+                    assignees: nextAssignees,
                   });
+                }}
+              />
+            </div>
+
+            <div className="space-y-1">
+              <span className="block px-0.5 text-[10px] font-semibold tracking-[0.06em] text-[#6B7280] uppercase">
+                Horas estimadas
+              </span>
+              <EstimatedHoursCell
+                value={jobForRender.estimatedHours}
+                variant="drawer"
+                onChange={(nextHours) => {
+                  onUpdateJob(jobForRender.id, { estimatedHours: nextHours });
                 }}
               />
             </div>

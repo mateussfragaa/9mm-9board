@@ -21,7 +21,7 @@ import {
   type DashboardCriticalJobItem,
   type DashboardStatusMetric,
 } from '../board.utils';
-import { UserAvatar } from './UserAvatar';
+import { AssigneeAvatarGroup, UserAvatar } from './UserAvatar';
 
 interface BoardDashboardViewProps {
   board: BoardDetail;
@@ -652,21 +652,12 @@ export function BoardDashboardView({
                         {statusMeta.label}
                       </span>
 
-                      {job.assignee ? (
-                        <UserAvatar
-                          id={job.assignee.id}
-                          name={job.assignee.name}
-                          avatarUrl={job.assignee.avatarUrl}
-                          size="xs"
-                        />
-                      ) : (
-                        <span
-                          title="Sem responsável"
-                          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-[#26292E] bg-[#16181A] text-[#6B7280]"
-                        >
-                          <UserX className="h-3 w-3" />
-                        </span>
-                      )}
+                      <AssigneeAvatarGroup
+                        assignees={job.assignees}
+                        size="xs"
+                        showEmpty
+                        ringClassName="ring-2 ring-[#0E1012]"
+                      />
 
                       <ChevronRight className="h-4 w-4 text-[#6B7280] transition-transform group-hover:translate-x-0.5 group-hover:text-[#FACC15]" />
                     </div>

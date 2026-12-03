@@ -47,7 +47,7 @@ import {
   type TimelineZoom,
 } from '../board.utils';
 import type { JobUpdatePatch } from './JobRow';
-import { UserAvatar } from './UserAvatar';
+import { AssigneeAvatarGroup, UserAvatar } from './UserAvatar';
 
 interface BoardTimelineViewProps {
   board: BoardDetail;
@@ -219,10 +219,15 @@ function computeTimelineDragPreview(params: {
     const dayIdx = clampDayIndex(drag.currentClientX, trackRect, totalDays);
     const dateKey = days[dayIdx]?.dateKey ?? windowStartKey;
     const rowAssigneeId = hoveredRow.kind === 'user' ? (hoveredRow.user?.id ?? null) : null;
-    const assigneeDiffers = groupBy === 'assignee' && rowAssigneeId !== drag.job.assigneeId;
+    const isAlreadyAssignedToRow =
+      hoveredRow.kind === 'user' &&
+      rowAssigneeId !== null &&
+      drag.job.assignees.some((a) => a.id === rowAssigneeId);
+    const isUnassignedMatch = hoveredRow.kind === 'unassigned' && drag.job.assignees.length === 0;
+    const assigneeDiffers = groupBy === 'assignee' && !isAlreadyAssignedToRow && !isUnassignedMatch;
     const isSelfAssignFromNull =
       groupBy === 'assignee' &&
-      drag.job.assigneeId === null &&
+      drag.job.assignees.length === 0 &&
       currentUserId !== null &&
       rowAssigneeId === currentUserId;
     const isDropBlocked = !canManageStructure && assigneeDiffers && !isSelfAssignFromNull;
@@ -458,15 +463,10 @@ function TimelineBarTooltip({ hovered, board }: { hovered: HoveredBarState; boar
           </div>
 
           <div className="flex items-center justify-between gap-2">
-            {bar.job.assignee ? (
+            {bar.job.assignees.length > 0 ? (
               <span className="inline-flex min-w-0 items-center gap-1.5 text-[#D1D5DB]">
-                <UserAvatar
-                  id={bar.job.assignee.id}
-                  name={bar.job.assignee.name}
-                  avatarUrl={bar.job.assignee.avatarUrl}
-                  size="xs"
-                />
-                <span className="truncate">{bar.job.assignee.name}</span>
+                <AssigneeAvatarGroup assignees={bar.job.assignees} size="xs" />
+                <span className="truncate">{bar.job.assignees.map((a) => a.name).join(', ')}</span>
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 text-[#6B7280] italic">
@@ -750,19 +750,16 @@ export function BoardTimelineView({
           if (
             preview.targetRow.kind === 'user' &&
             preview.targetRow.user &&
-            preview.targetRow.user.id !== session.job.assigneeId
+            !session.job.assignees.some((a) => a.id === preview.targetRow?.user?.id)
           ) {
-            patch.assigneeId = preview.targetRow.user.id;
-            patch.assignee = preview.targetRow.user;
-          } else if (preview.targetRow.kind === 'unassigned' && session.job.assigneeId !== null) {
-            patch.assigneeId = null;
-            patch.assignee = null;
+            const targetUser = preview.targetRow.user;
+            patch.assigneeIds = [targetUser.id];
+            patch.assignees = [targetUser];
+          } else if (preview.targetRow.kind === 'unassigned' && session.job.assignees.length > 0) {
+            patch.assigneeIds = [];
+            patch.assignees = [];
           }
-        } else if (
-          groupBy === 'group' &&
-          preview.targetRow.groupId &&
-          preview.targetRow.groupId !== session.group.id
-        ) {
+        } else if (preview.targetRow.groupId && preview.targetRow.groupId !== session.group.id) {
           patch.groupId = preview.targetRow.groupId;
         }
 
@@ -797,13 +794,24 @@ export function BoardTimelineView({
         if (preview.rowChanged && preview.targetRow) {
           if (groupBy === 'assignee') {
             if (preview.targetRow.kind === 'user' && preview.targetRow.user) {
-              patch.assigneeId = preview.targetRow.user.id;
-              patch.assignee = preview.targetRow.user;
+              const targetUser = preview.targetRow.user;
+              const sourceUserId = session.initialRowKey.startsWith('user:')
+                ? session.initialRowKey.slice(5)
+                : null;
+              const withoutSource =
+                sourceUserId && sourceUserId !== 'unassigned'
+                  ? session.bar.job.assignees.filter((a) => a.id !== sourceUserId)
+                  : session.bar.job.assignees;
+              const nextAssignees = withoutSource.some((a) => a.id === targetUser.id)
+                ? withoutSource
+                : [...withoutSource, targetUser];
+              patch.assigneeIds = nextAssignees.map((u) => u.id);
+              patch.assignees = nextAssignees;
             } else if (preview.targetRow.kind === 'unassigned') {
-              patch.assigneeId = null;
-              patch.assignee = null;
+              patch.assigneeIds = [];
+              patch.assignees = [];
             }
-          } else if (groupBy === 'group' && preview.targetRow.groupId) {
+          } else if (preview.targetRow.groupId) {
             patch.groupId = preview.targetRow.groupId;
           }
         }
@@ -1440,10 +1448,12 @@ export function BoardTimelineView({
                     ROW_PAD_Y * 2 + row.laneCount * BAR_HEIGHT + (row.laneCount - 1) * BAR_GAP,
                   );
 
-                  const isTargetPreviewRow = activePreview?.targetRow?.key === row.key;
-                  const isRowDropBlocked = Boolean(
-                    isTargetPreviewRow && activePreview?.isDropBlocked,
-                  );
+                  const isTargetPreviewRow =
+                    activePreview !== null && activePreview.targetRow?.key === row.key;
+                  const isRowDropBlocked =
+                    activePreview !== null &&
+                    activePreview.targetRow?.key === row.key &&
+                    activePreview.isDropBlocked;
 
                   return (
                     <div
@@ -1544,8 +1554,8 @@ export function BoardTimelineView({
                         >
                           {timeline.days.map((day, dayIdx) => {
                             const isPreviewCell =
-                              isTargetPreviewRow &&
                               activePreview !== null &&
+                              activePreview.targetRow?.key === row.key &&
                               activePreview.isWithinWindow &&
                               dayIdx >= activePreview.visStartIndex &&
                               dayIdx <= activePreview.visEndIndex;
@@ -1692,16 +1702,13 @@ export function BoardTimelineView({
                                 </span>
                               )}
 
-                              {groupBy === 'group' && bar.job.assignee && !isNarrowCell && (
-                                <span className="shrink-0">
-                                  <UserAvatar
-                                    id={bar.job.assignee.id}
-                                    name={bar.job.assignee.name}
-                                    avatarUrl={bar.job.assignee.avatarUrl}
-                                    size="xs"
-                                  />
-                                </span>
-                              )}
+                              {groupBy === 'group' &&
+                                bar.job.assignees.length > 0 &&
+                                !isNarrowCell && (
+                                  <span className="shrink-0">
+                                    <AssigneeAvatarGroup assignees={bar.job.assignees} size="xs" />
+                                  </span>
+                                )}
 
                               {groupBy === 'assignee' &&
                                 bar.dateMode === 'range' &&
@@ -1751,8 +1758,8 @@ export function BoardTimelineView({
                         })}
 
                         {/* Live Snapped Preview Ghost Bar inside Target Row */}
-                        {isTargetPreviewRow &&
-                          activePreview &&
+                        {activePreview !== null &&
+                          activePreview.targetRow?.key === row.key &&
                           activePreview.isWithinWindow &&
                           !activePreview.isDropBlocked && (
                             <div
@@ -1944,26 +1951,12 @@ export function BoardTimelineView({
                           </span>
                         </div>
 
-                        {job.assignee ? (
-                          <div
-                            title={job.assignee.name}
-                            className="flex min-w-0 items-center gap-1.5"
-                          >
-                            <UserAvatar
-                              id={job.assignee.id}
-                              name={job.assignee.name}
-                              avatarUrl={job.assignee.avatarUrl}
-                              size="xs"
-                            />
-                          </div>
-                        ) : (
-                          <span
-                            title="Sem responsável"
-                            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-[#26292E] bg-[#0E1012] text-[#6B7280]"
-                          >
-                            <UserX className="h-3 w-3" />
-                          </span>
-                        )}
+                        <AssigneeAvatarGroup
+                          assignees={job.assignees}
+                          size="xs"
+                          showEmpty
+                          ringClassName="ring-2 ring-[#16181A]"
+                        />
                       </div>
                     </div>
                   );

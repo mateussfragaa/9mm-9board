@@ -26,6 +26,12 @@ export const boardSectorSelect = {
   color: true,
 } satisfies Prisma.GroupSelect;
 
+export const jobAssigneeInclude = {
+  user: {
+    select: boardUserSelect,
+  },
+} satisfies Prisma.JobAssigneeInclude;
+
 export const jobStepInclude = {
   assignee: {
     select: boardUserSelect,
@@ -39,8 +45,9 @@ export const jobUpdateInclude = {
 } satisfies Prisma.JobUpdateInclude;
 
 export const jobFullInclude = {
-  assignee: {
-    select: boardUserSelect,
+  assignees: {
+    include: jobAssigneeInclude,
+    orderBy: [{ assignedAt: 'asc' as const }, { userId: 'asc' as const }],
   },
   sector: {
     select: boardSectorSelect,
@@ -199,8 +206,8 @@ export function serializeJob(job: JobFullPayload): JobItem {
     description: job.description,
     status: job.status,
     priority: job.priority,
-    assigneeId: job.assigneeId,
-    assignee: job.assignee,
+    assignees: job.assignees.map((entry) => entry.user),
+    estimatedHours: job.estimatedHours,
     sectorId: job.sectorId,
     sector: job.sector,
     startDate: job.startDate ? job.startDate.toISOString() : null,

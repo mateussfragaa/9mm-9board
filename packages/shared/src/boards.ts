@@ -172,6 +172,12 @@ const nullableIsoDatetime = z
   .datetime({ message: 'Data inválida (ISO 8601).' })
   .nullable();
 
+export const EstimatedHoursSchema = z
+  .number({ message: 'Informe um número válido de horas.' })
+  .finite('Informe um número válido de horas.')
+  .positive('Horas estimadas devem ser maiores que zero.')
+  .max(1000, 'Limite máximo de 1000 horas estimadas.');
+
 // --- Entity DTO Schemas ---
 
 export const BoardUserSummarySchema = z.object({
@@ -248,8 +254,8 @@ export const JobItemSchema = z.object({
   description: z.string().nullable(),
   status: JobStatusSchema,
   priority: JobPrioritySchema,
-  assigneeId: z.string().nullable(),
-  assignee: BoardUserSummarySchema.nullable(),
+  assignees: z.array(BoardUserSummarySchema),
+  estimatedHours: z.number().nullable(),
   sectorId: z.string().nullable(),
   sector: BoardSectorSummarySchema.nullable(),
   startDate: z.string().datetime().nullable(),
@@ -461,7 +467,9 @@ export const CreateJobBodySchema = z.object({
   description: z.string().trim().max(5000).nullable().optional(),
   status: JobStatusSchema.optional(),
   priority: JobPrioritySchema.optional(),
+  assigneeIds: z.array(z.string().trim().min(1)).max(50).optional(),
   assigneeId: z.string().trim().min(1).nullable().optional(),
+  estimatedHours: EstimatedHoursSchema.nullable().optional(),
   sectorId: z.string().trim().min(1).nullable().optional(),
   startDate: nullableIsoDatetime.optional(),
   dueDate: nullableIsoDatetime.optional(),
@@ -475,7 +483,9 @@ export const UpdateJobBodySchema = z
     description: z.string().trim().max(5000).nullable().optional(),
     status: JobStatusSchema.optional(),
     priority: JobPrioritySchema.optional(),
+    assigneeIds: z.array(z.string().trim().min(1)).max(50).optional(),
     assigneeId: z.string().trim().min(1).nullable().optional(),
+    estimatedHours: EstimatedHoursSchema.nullable().optional(),
     sectorId: z.string().trim().min(1).nullable().optional(),
     startDate: nullableIsoDatetime.optional(),
     dueDate: nullableIsoDatetime.optional(),
@@ -489,7 +499,9 @@ export const UpdateJobBodySchema = z
       data.description !== undefined ||
       data.status !== undefined ||
       data.priority !== undefined ||
+      data.assigneeIds !== undefined ||
       data.assigneeId !== undefined ||
+      data.estimatedHours !== undefined ||
       data.sectorId !== undefined ||
       data.startDate !== undefined ||
       data.dueDate !== undefined ||
@@ -505,32 +517,52 @@ const BulkJobIdsSchema = z
   .min(1, 'Informe ao menos um job.')
   .max(200, 'Limite máximo de 200 jobs por operação em massa.');
 
-export const BulkJobsBodySchema = z.discriminatedUnion('action', [
-  z.object({
-    jobIds: BulkJobIdsSchema,
-    action: z.literal('updateStatus'),
-    status: JobStatusSchema,
-  }),
-  z.object({
-    jobIds: BulkJobIdsSchema,
-    action: z.literal('updatePriority'),
-    priority: JobPrioritySchema,
-  }),
-  z.object({
-    jobIds: BulkJobIdsSchema,
-    action: z.literal('updateAssignee'),
-    assigneeId: z.string().trim().min(1).nullable(),
-  }),
-  z.object({
-    jobIds: BulkJobIdsSchema,
-    action: z.literal('moveToGroup'),
-    groupId: z.string().trim().min(1, 'groupId é obrigatório.'),
-  }),
-  z.object({
-    jobIds: BulkJobIdsSchema,
-    action: z.literal('delete'),
-  }),
-]);
+export const BulkJobsBodySchema = z
+  .discriminatedUnion('action', [
+    z.object({
+      jobIds: BulkJobIdsSchema,
+      action: z.literal('updateStatus'),
+      status: JobStatusSchema,
+    }),
+    z.object({
+      jobIds: BulkJobIdsSchema,
+      action: z.literal('updatePriority'),
+      priority: JobPrioritySchema,
+    }),
+    z.object({
+      jobIds: BulkJobIdsSchema,
+      action: z.literal('updateAssignee'),
+      assigneeIds: z.array(z.string().trim().min(1)).max(50).optional(),
+      assigneeId: z.string().trim().min(1).nullable().optional(),
+    }),
+    z.object({
+      jobIds: BulkJobIdsSchema,
+      action: z.literal('updateEstimatedHours'),
+      estimatedHours: EstimatedHoursSchema.nullable(),
+    }),
+    z.object({
+      jobIds: BulkJobIdsSchema,
+      action: z.literal('moveToGroup'),
+      groupId: z.string().trim().min(1, 'groupId é obrigatório.'),
+    }),
+    z.object({
+      jobIds: BulkJobIdsSchema,
+      action: z.literal('delete'),
+    }),
+  ])
+  .superRefine((data, ctx) => {
+    if (
+      data.action === 'updateAssignee' &&
+      data.assigneeIds === undefined &&
+      data.assigneeId === undefined
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Informe assigneeIds ou assigneeId.',
+        path: ['assigneeIds'],
+      });
+    }
+  });
 export type BulkJobsBody = z.infer<typeof BulkJobsBodySchema>;
 
 export const CreateJobStepBodySchema = z.object({

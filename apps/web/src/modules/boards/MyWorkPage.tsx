@@ -18,13 +18,14 @@ import {
   SearchX,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ConfirmModal } from '../../features/admin/components/ConfirmModal';
 import { useAuth } from '../../features/auth';
 import { ApiError } from '../../lib/api';
 import {
   addDaysDateKey,
   extractDateKey,
+  formatEstimatedHours,
   getTodayDateKey,
   isJobStatusDone,
   mergeColumnValues,
@@ -73,7 +74,10 @@ function getErrorMessage(err: unknown, fallback: string): string {
 }
 
 function isJobAssignedToUser(job: MyWorkJobItem, userId: string): boolean {
-  return job.assigneeId === userId || job.steps.some((step) => step.assigneeId === userId);
+  return (
+    job.assignees.some((assignee) => assignee.id === userId) ||
+    job.steps.some((step) => step.assigneeId === userId)
+  );
 }
 
 function classifyJobUrgency(
@@ -136,6 +140,7 @@ export function MyWorkPage({ users, onNavigateToBoard, onBoardsChanged }: MyWork
   const [openJobId, setOpenJobId] = useState<string | null>(null);
   const [jobToDelete, setJobToDelete] = useState<JobItem | null>(null);
   const [toasts, setToasts] = useState<BoardToastItem[]>([]);
+  const latestJobMutationSeqRef = useRef<Map<string, number>>(new Map());
 
   const pushToast = useCallback((type: BoardToastItem['type'], message: string) => {
     const id = `${String(Date.now())}-${Math.random().toString(36).slice(2, 8)}`;
@@ -245,7 +250,9 @@ export function MyWorkPage({ users, onNavigateToBoard, onBoardsChanged }: MyWork
 
   function handleUpdateJob(jobId: string, patch: JobUpdatePatch) {
     const snapshot = jobs;
-    const assigneeChanged = patch.assigneeId !== undefined;
+    const assigneeChanged = patch.assigneeIds !== undefined;
+    const mutationSeq = (latestJobMutationSeqRef.current.get(jobId) ?? 0) + 1;
+    latestJobMutationSeqRef.current.set(jobId, mutationSeq);
 
     setJobs((current) =>
       current.map((job) => {
@@ -259,8 +266,8 @@ export function MyWorkPage({ users, onNavigateToBoard, onBoardsChanged }: MyWork
           ...(patch.description !== undefined ? { description: patch.description } : {}),
           ...(patch.status !== undefined ? { status: patch.status } : {}),
           ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
-          ...(patch.assigneeId !== undefined ? { assigneeId: patch.assigneeId } : {}),
-          ...(patch.assignee !== undefined ? { assignee: patch.assignee } : {}),
+          ...(patch.assignees !== undefined ? { assignees: patch.assignees } : {}),
+          ...(patch.estimatedHours !== undefined ? { estimatedHours: patch.estimatedHours } : {}),
           ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
           ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
           ...(patch.groupId !== undefined ? { groupId: patch.groupId } : {}),
@@ -275,7 +282,8 @@ export function MyWorkPage({ users, onNavigateToBoard, onBoardsChanged }: MyWork
       ...(patch.description !== undefined ? { description: patch.description } : {}),
       ...(patch.status !== undefined ? { status: patch.status } : {}),
       ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
-      ...(patch.assigneeId !== undefined ? { assigneeId: patch.assigneeId } : {}),
+      ...(patch.assigneeIds !== undefined ? { assigneeIds: patch.assigneeIds } : {}),
+      ...(patch.estimatedHours !== undefined ? { estimatedHours: patch.estimatedHours } : {}),
       ...(patch.startDate !== undefined ? { startDate: patch.startDate } : {}),
       ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
       ...(patch.groupId !== undefined ? { groupId: patch.groupId } : {}),
@@ -285,6 +293,9 @@ export function MyWorkPage({ users, onNavigateToBoard, onBoardsChanged }: MyWork
 
     void updateJob(jobId, apiPayload)
       .then((res) => {
+        if (latestJobMutationSeqRef.current.get(jobId) !== mutationSeq) {
+          return;
+        }
         setJobs((current) => {
           const updatedList = current.map((existing) =>
             existing.id === jobId
@@ -305,6 +316,10 @@ export function MyWorkPage({ users, onNavigateToBoard, onBoardsChanged }: MyWork
         }
       })
       .catch((err: unknown) => {
+        if (latestJobMutationSeqRef.current.get(jobId) !== mutationSeq) {
+          pushToast('error', getErrorMessage(err, 'Erro ao atualizar job.'));
+          return;
+        }
         setJobs(snapshot);
         pushToast('error', getErrorMessage(err, 'Erro ao atualizar job. Alteração revertida.'));
       });
@@ -815,7 +830,8 @@ export function MyWorkPage({ users, onNavigateToBoard, onBoardsChanged }: MyWork
                             const doneSteps = job.steps.filter((s) => s.status === 'DONE').length;
                             const allStepsDone = totalSteps > 0 && doneSteps === totalSteps;
                             const isViaStep =
-                              currentUser !== null && job.assigneeId !== currentUser.id;
+                              currentUser !== null &&
+                              !job.assignees.some((assignee) => assignee.id === currentUser.id);
 
                             return (
                               <tr
@@ -846,6 +862,15 @@ export function MyWorkPage({ users, onNavigateToBoard, onBoardsChanged }: MyWork
                                         className="shrink-0 rounded border border-[#3B82F6]/35 bg-[#3B82F6]/12 px-1.5 py-0.5 text-[10px] font-medium text-[#60A5FA]"
                                       >
                                         Subetapa
+                                      </span>
+                                    )}
+
+                                    {job.estimatedHours !== null && (
+                                      <span
+                                        title="Horas estimadas"
+                                        className="shrink-0 rounded border border-[#26292E] bg-[#0E1012] px-1.5 py-0.5 text-[10px] font-semibold text-[#D1D5DB] tabular-nums"
+                                      >
+                                        {formatEstimatedHours(job.estimatedHours)}
                                       </span>
                                     )}
 

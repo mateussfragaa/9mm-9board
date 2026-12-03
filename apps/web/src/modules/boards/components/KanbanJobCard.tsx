@@ -15,7 +15,7 @@ import { DueDateCell } from './DueDateCell';
 import type { JobUpdatePatch } from './JobRow';
 import type { LabelManagementHandlers } from './LabelEditorPopover';
 import { PriorityCell } from './PriorityCell';
-import { UserAvatar } from './UserAvatar';
+import { AssigneeAvatarGroup } from './UserAvatar';
 
 interface KanbanJobCardProps extends LabelManagementHandlers {
   job: JobItem;
@@ -172,13 +172,13 @@ export function KanbanJobCard({
           </button>
 
           <AssigneeCell
-            value={job.assignee}
+            value={job.assignees}
             users={users}
             avatarOnly
-            onChange={(user) => {
+            onChange={(nextAssignees) => {
               onUpdateJob(job.id, {
-                assigneeId: user ? user.id : null,
-                assignee: user,
+                assigneeIds: nextAssignees.map((u) => u.id),
+                assignees: nextAssignees,
               });
             }}
           />
@@ -269,14 +269,11 @@ export function KanbanJobCardOverlay({ job, group, labels }: KanbanJobCardOverla
             <span>{job.updatesCount}</span>
           </span>
 
-          {job.assignee && (
-            <UserAvatar
-              id={job.assignee.id}
-              name={job.assignee.name}
-              avatarUrl={job.assignee.avatarUrl}
-              size="sm"
-            />
-          )}
+          <AssigneeAvatarGroup
+            assignees={job.assignees}
+            size="sm"
+            ringClassName="ring-2 ring-[#1D2024]"
+          />
         </div>
       </div>
     </div>
