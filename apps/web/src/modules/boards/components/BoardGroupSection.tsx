@@ -1,24 +1,46 @@
-import { JOB_STATUS_META, JOB_STATUSES, type BoardUserSummary, type JobItem } from '@9board/shared';
+import {
+  BOARD_COLUMN_TYPE_META,
+  BOARD_COLUMN_TYPES,
+  type BoardColumnItem,
+  type BoardColumnType,
+  type BoardLabelItem,
+  type BoardUserSummary,
+  type JobItem,
+} from '@9board/shared';
 import { useDroppable } from '@dnd-kit/core';
 import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import {
+  ArrowLeft,
+  ArrowRight,
+  Calendar,
   Check,
   ChevronDown,
   ChevronRight,
+  Hash,
+  Link2,
   Minus,
   MoreHorizontal,
   Palette,
   Pencil,
   Plus,
   Trash2,
+  Type,
 } from 'lucide-react';
-import { useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { GROUP_PALETTE_COLORS, type TableSectionView } from '../board.utils';
+import { useMemo, useRef, useState, type KeyboardEvent, type SyntheticEvent } from 'react';
+import {
+  getBoardLabelsByKind,
+  GROUP_PALETTE_COLORS,
+  resolveLabelMeta,
+  type TableSectionView,
+} from '../board.utils';
 import { FloatingPopover } from './FloatingPopover';
 import { JobRow, type JobUpdatePatch, type StepUpdatePatch } from './JobRow';
+import type { LabelManagementHandlers } from './LabelEditorPopover';
 
-interface BoardGroupSectionProps {
+interface BoardGroupSectionProps extends LabelManagementHandlers {
   section: TableSectionView;
+  columns: BoardColumnItem[];
+  labels: BoardLabelItem[];
   users: BoardUserSummary[];
   expandedJobIds: Set<string>;
   selectedJobIds: Set<string>;
@@ -28,6 +50,9 @@ interface BoardGroupSectionProps {
   onToggleCollapse: (section: TableSectionView) => void;
   onUpdateGroup: (groupId: string, patch: { name?: string; color?: string }) => void;
   onRequestDeleteGroup: (groupId: string, groupName: string, jobsCount: number) => void;
+  onCreateColumn: (name: string, type: BoardColumnType) => void;
+  onUpdateColumn: (columnId: string, patch: { name?: string; position?: number }) => void;
+  onRequestDeleteColumn: (column: BoardColumnItem) => void;
   onCreateJob: (groupId: string, title: string) => void;
   onToggleExpandJob: (jobId: string) => void;
   onToggleSelectJob: (jobId: string) => void;
@@ -40,8 +65,311 @@ interface BoardGroupSectionProps {
   onDeleteStep: (jobId: string, stepId: string) => void;
 }
 
+function ColumnTypeIcon({ type }: { type: BoardColumnType }) {
+  switch (type) {
+    case 'LINK':
+      return <Link2 className="h-3 w-3 shrink-0 text-[#60A5FA]" />;
+    case 'NUMBER':
+      return <Hash className="h-3 w-3 shrink-0 text-[#FACC15]" />;
+    case 'DATE':
+      return <Calendar className="h-3 w-3 shrink-0 text-[#A25DDC]" />;
+    case 'TEXT':
+      return <Type className="h-3 w-3 shrink-0 text-[#9CA3AF]" />;
+  }
+}
+
+function CustomColumnHeader({
+  column,
+  index,
+  totalColumns,
+  canManageStructure,
+  onUpdateColumn,
+  onRequestDeleteColumn,
+}: {
+  column: BoardColumnItem;
+  index: number;
+  totalColumns: number;
+  canManageStructure: boolean;
+  onUpdateColumn: (columnId: string, patch: { name?: string; position?: number }) => void;
+  onRequestDeleteColumn: (column: BoardColumnItem) => void;
+}) {
+  const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [isRenaming, setIsRenaming] = useState(false);
+  const [draftName, setDraftName] = useState(column.name);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+
+  function openRename() {
+    setDraftName(column.name);
+    setIsRenaming(true);
+  }
+
+  function handleRenameSubmit(e: SyntheticEvent) {
+    e.preventDefault();
+    const trimmed = draftName.trim();
+    if (!trimmed) return;
+    if (trimmed !== column.name) {
+      onUpdateColumn(column.id, { name: trimmed });
+    }
+    setIsRenaming(false);
+    setIsMenuOpen(false);
+  }
+
+  return (
+    <th className="group/col border-r border-[#26292E]/60 px-2.5 py-2.5 text-center">
+      <div className="flex items-center justify-center gap-1.5">
+        <ColumnTypeIcon type={column.type} />
+        <span
+          className="truncate"
+          title={`${column.name} (${BOARD_COLUMN_TYPE_META[column.type].label})`}
+        >
+          {column.name}
+        </span>
+
+        {canManageStructure && !column.id.startsWith('temp-') && (
+          <>
+            <button
+              ref={btnRef}
+              type="button"
+              onClick={() => {
+                setIsRenaming(false);
+                setIsMenuOpen((prev) => !prev);
+              }}
+              title={`Opções da coluna ${column.name}`}
+              aria-label={`Opções da coluna ${column.name}`}
+              className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-[#6B7280] opacity-0 transition-opacity group-hover/col:opacity-100 hover:bg-[#26292E] hover:text-[#F3F4F6] focus:opacity-100"
+            >
+              <MoreHorizontal className="h-3.5 w-3.5" />
+            </button>
+
+            <FloatingPopover
+              isOpen={isMenuOpen}
+              anchorRef={btnRef}
+              onClose={() => {
+                setIsMenuOpen(false);
+                setIsRenaming(false);
+              }}
+              align="center"
+              minWidth={210}
+            >
+              {isRenaming ? (
+                <form onSubmit={handleRenameSubmit} className="space-y-2 p-1.5">
+                  <p className="text-[10px] font-semibold tracking-[0.08em] text-[#FACC15] uppercase">
+                    Renomear coluna
+                  </p>
+                  <input
+                    type="text"
+                    autoFocus
+                    maxLength={80}
+                    value={draftName}
+                    onChange={(e) => {
+                      setDraftName(e.target.value);
+                    }}
+                    className="w-full rounded-lg border border-[#26292E] bg-[#0E1012] px-2.5 py-1.5 text-xs text-[#F3F4F6] focus:border-[#FACC15] focus:outline-hidden"
+                  />
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsRenaming(false);
+                      }}
+                      className="rounded-md border border-[#26292E] px-2 py-1 text-[11px] text-[#9CA3AF] hover:text-[#F3F4F6]"
+                    >
+                      Voltar
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={draftName.trim().length === 0}
+                      className="rounded-md bg-[#FACC15] px-2.5 py-1 text-[11px] font-semibold text-[#0E1012] hover:bg-[#EAB308] disabled:opacity-50"
+                    >
+                      Salvar
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div className="space-y-0.5 p-1">
+                  <button
+                    type="button"
+                    onClick={openRename}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-[#D1D5DB] transition-colors hover:bg-[#1D2024]"
+                  >
+                    <Pencil className="h-3.5 w-3.5 text-[#9CA3AF]" />
+                    Renomear coluna
+                  </button>
+                  {index > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsMenuOpen(false);
+                        onUpdateColumn(column.id, { position: index - 1 });
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-[#D1D5DB] transition-colors hover:bg-[#1D2024]"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5 text-[#9CA3AF]" />
+                      Mover para esquerda
+                    </button>
+                  )}
+                  {index < totalColumns - 1 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsMenuOpen(false);
+                        onUpdateColumn(column.id, { position: index + 1 });
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-[#D1D5DB] transition-colors hover:bg-[#1D2024]"
+                    >
+                      <ArrowRight className="h-3.5 w-3.5 text-[#9CA3AF]" />
+                      Mover para direita
+                    </button>
+                  )}
+                  <div className="my-1 border-t border-[#26292E]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMenuOpen(false);
+                      onRequestDeleteColumn(column);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[#FCA5A5] transition-colors hover:bg-[#EF4444]/15"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Excluir coluna
+                  </button>
+                </div>
+              )}
+            </FloatingPopover>
+          </>
+        )}
+      </div>
+    </th>
+  );
+}
+
+function AddColumnHeaderButton({
+  onCreateColumn,
+}: {
+  onCreateColumn: (name: string, type: BoardColumnType) => void;
+}) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [name, setName] = useState('');
+  const [type, setType] = useState<BoardColumnType>('LINK');
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+
+  function handleSubmit(e: SyntheticEvent) {
+    e.preventDefault();
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    onCreateColumn(trimmed, type);
+    setName('');
+    setType('LINK');
+    setIsOpen(false);
+  }
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        onClick={() => {
+          setName('');
+          setType('LINK');
+          setIsOpen((prev) => !prev);
+        }}
+        title="Adicionar coluna"
+        aria-label="Adicionar coluna"
+        className="mx-auto flex h-6 w-6 items-center justify-center rounded-md border border-[#26292E] bg-[#0E1012] text-[#9CA3AF] transition-colors hover:border-[#FACC15]/60 hover:text-[#FACC15]"
+      >
+        <Plus className="h-3.5 w-3.5" />
+      </button>
+
+      <FloatingPopover
+        isOpen={isOpen}
+        anchorRef={btnRef}
+        onClose={() => {
+          setIsOpen(false);
+        }}
+        align="end"
+        minWidth={264}
+      >
+        <form onSubmit={handleSubmit} className="space-y-3 p-2">
+          <p className="text-[10px] font-semibold tracking-[0.08em] text-[#FACC15] uppercase">
+            Nova coluna no board
+          </p>
+
+          <div className="space-y-1">
+            <label
+              htmlFor="new-column-name"
+              className="block text-[11px] font-medium text-[#9CA3AF]"
+            >
+              Nome da coluna
+            </label>
+            <input
+              id="new-column-name"
+              type="text"
+              autoFocus
+              required
+              maxLength={80}
+              value={name}
+              onChange={(e) => {
+                setName(e.target.value);
+              }}
+              placeholder="Ex.: Link do Figma, Orçamento..."
+              className="w-full rounded-lg border border-[#26292E] bg-[#0E1012] px-2.5 py-1.5 text-xs text-[#F3F4F6] placeholder-[#6B7280] focus:border-[#FACC15] focus:outline-hidden"
+            />
+          </div>
+
+          <div className="space-y-1.5">
+            <span className="block text-[11px] font-medium text-[#9CA3AF]">Tipo de campo</span>
+            <div className="grid grid-cols-2 gap-1.5">
+              {BOARD_COLUMN_TYPES.map((colType) => {
+                const active = type === colType;
+                return (
+                  <button
+                    key={colType}
+                    type="button"
+                    onClick={() => {
+                      setType(colType);
+                    }}
+                    className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                      active
+                        ? 'border-[#FACC15] bg-[#FACC15]/10 text-[#FACC15]'
+                        : 'border-[#26292E] bg-[#0E1012] text-[#D1D5DB] hover:border-[#3A3F47]'
+                    }`}
+                  >
+                    <ColumnTypeIcon type={colType} />
+                    <span>{BOARD_COLUMN_TYPE_META[colType].label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                setIsOpen(false);
+              }}
+              className="rounded-md border border-[#26292E] bg-[#0E1012] px-2.5 py-1 text-xs text-[#9CA3AF] hover:text-[#F3F4F6]"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={name.trim().length === 0}
+              className="rounded-md bg-[#FACC15] px-3 py-1 text-xs font-semibold text-[#0E1012] hover:bg-[#EAB308] disabled:opacity-50"
+            >
+              Criar coluna
+            </button>
+          </div>
+        </form>
+      </FloatingPopover>
+    </>
+  );
+}
+
 export function BoardGroupSection({
   section,
+  columns,
+  labels,
   users,
   expandedJobIds,
   selectedJobIds,
@@ -51,6 +379,12 @@ export function BoardGroupSection({
   onToggleCollapse,
   onUpdateGroup,
   onRequestDeleteGroup,
+  onCreateColumn,
+  onUpdateColumn,
+  onRequestDeleteColumn,
+  onCreateLabel,
+  onUpdateLabel,
+  onDeleteLabel,
   onCreateJob,
   onToggleExpandJob,
   onToggleSelectJob,
@@ -104,19 +438,37 @@ export function BoardGroupSection({
     for (const job of section.jobs) {
       counts.set(job.status, (counts.get(job.status) ?? 0) + 1);
     }
-    return JOB_STATUSES.map((status) => {
-      const count = counts.get(status) ?? 0;
-      if (count === 0) return null;
-      const meta = JOB_STATUS_META[status];
-      return {
-        status,
+
+    const statusLabels = getBoardLabelsByKind(labels, 'STATUS');
+    const knownKeys = new Set(statusLabels.map((l) => l.key));
+    const segments = statusLabels
+      .map((item) => {
+        const count = counts.get(item.key) ?? 0;
+        if (count === 0) return null;
+        return {
+          status: item.key,
+          label: item.label,
+          color: item.color,
+          count,
+          percent: (count / total) * 100,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+
+    for (const [statusKey, count] of counts.entries()) {
+      if (knownKeys.has(statusKey)) continue;
+      const meta = resolveLabelMeta(labels, 'STATUS', statusKey);
+      segments.push({
+        status: statusKey,
         label: meta.label,
         color: meta.color,
         count,
         percent: (count / total) * 100,
-      };
-    }).filter((item): item is NonNullable<typeof item> => item !== null);
-  }, [section.jobs]);
+      });
+    }
+
+    return segments;
+  }, [section.jobs, labels]);
 
   function startTitleEdit() {
     if (!section.isRealGroup) return;
@@ -171,6 +523,9 @@ export function BoardGroupSection({
   const jobsCountLabel =
     section.jobs.length === 1 ? '1 job' : `${String(section.jobs.length)} jobs`;
 
+  const totalColumnsCount = 7 + columns.length;
+  const tableMinWidth = 1008 + columns.length * 160;
+
   const rowNodes =
     section.jobs.length === 0 ? (
       <tr
@@ -179,7 +534,7 @@ export function BoardGroupSection({
         }`}
       >
         <td
-          colSpan={6}
+          colSpan={totalColumnsCount}
           className={`px-4 py-4 text-center text-xs ${
             isOverGroup ? 'font-medium text-[#FACC15]' : 'text-[#6B7280]'
           }`}
@@ -195,10 +550,13 @@ export function BoardGroupSection({
           key={job.id}
           job={job}
           groupColor={section.color}
+          columns={columns}
+          labels={labels}
           users={users}
           isExpanded={expandedJobIds.has(job.id)}
           isDndEnabled={isDndEnabled && section.isRealGroup}
           isSelected={selectedJobIds.has(job.id)}
+          canManageLabels={canManageStructure}
           onToggleSelect={onToggleSelectJob}
           onToggleExpand={onToggleExpandJob}
           onUpdateJob={onUpdateJob}
@@ -207,6 +565,9 @@ export function BoardGroupSection({
           onCreateStep={onCreateStep}
           onUpdateStep={onUpdateStep}
           onDeleteStep={onDeleteStep}
+          onCreateLabel={onCreateLabel}
+          onUpdateLabel={onUpdateLabel}
+          onDeleteLabel={onDeleteLabel}
         />
       ))
     );
@@ -430,13 +791,25 @@ export function BoardGroupSection({
           }`}
         >
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[920px] table-fixed border-collapse text-left">
+            <table
+              style={{ minWidth: `${String(tableMinWidth)}px` }}
+              className="w-full table-fixed border-collapse text-left"
+            >
               <colgroup>
-                <col className="w-[40%]" />
+                <col className="w-[340px]" />
                 <col className="w-[186px]" />
                 <col className="w-[152px]" />
                 <col className="w-[130px]" />
                 <col className="w-[104px]" />
+                <col className="w-[88px]" />
+                {columns.map((column) => (
+                  <col
+                    key={column.id}
+                    className={
+                      column.type === 'NUMBER' || column.type === 'DATE' ? 'w-[128px]' : 'w-[164px]'
+                    }
+                  />
+                ))}
                 <col className="w-[44px]" />
               </colgroup>
 
@@ -476,13 +849,29 @@ export function BoardGroupSection({
                       <span className="pl-1">Job</span>
                     </div>
                   </th>
-                  <th className="border-r border-[#26292E]/60 px-3 py-2.5">Responsável</th>
+                  <th className="border-r border-[#26292E]/60 px-3 py-2.5">Responsáveis</th>
                   <th className="border-r border-[#26292E]/60 px-3 py-2.5 text-center">Status</th>
                   <th className="border-r border-[#26292E]/60 px-3 py-2.5 text-center">
                     Prioridade
                   </th>
                   <th className="border-r border-[#26292E]/60 px-3 py-2.5 text-center">Prazo</th>
-                  <th className="px-2 py-2.5" aria-label="Ações" />
+                  <th className="border-r border-[#26292E]/60 px-3 py-2.5 text-center">Horas</th>
+                  {columns.map((column, colIdx) => (
+                    <CustomColumnHeader
+                      key={column.id}
+                      column={column}
+                      index={colIdx}
+                      totalColumns={columns.length}
+                      canManageStructure={canManageStructure}
+                      onUpdateColumn={onUpdateColumn}
+                      onRequestDeleteColumn={onRequestDeleteColumn}
+                    />
+                  ))}
+                  <th className="px-2 py-2.5 text-center" aria-label="Ações e adicionar coluna">
+                    {canManageStructure && (
+                      <AddColumnHeaderButton onCreateColumn={onCreateColumn} />
+                    )}
+                  </th>
                 </tr>
               </thead>
 
@@ -500,7 +889,10 @@ export function BoardGroupSection({
 
                 {section.isRealGroup && (
                   <tr className="border-b border-[#26292E] bg-[#131518] transition-colors focus-within:bg-[#191C21] hover:bg-[#191C21]">
-                    <td colSpan={6} className="sticky left-0 bg-inherit px-4 py-1.5">
+                    <td
+                      colSpan={totalColumnsCount}
+                      className="sticky left-0 bg-inherit px-4 py-1.5"
+                    >
                       <div className="flex items-center gap-2">
                         <Plus className="h-3.5 w-3.5 shrink-0 text-[#6B7280]" />
                         <input

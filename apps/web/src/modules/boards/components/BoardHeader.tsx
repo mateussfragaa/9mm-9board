@@ -1,12 +1,4 @@
-import {
-  BOARD_TYPE_META,
-  JOB_PRIORITY_META,
-  JOB_PRIORITY_OPTIONS,
-  JOB_STATUS_META,
-  JOB_STATUS_OPTIONS,
-  type BoardDetail,
-  type BoardUserSummary,
-} from '@9board/shared';
+import { BOARD_TYPE_META, type BoardDetail, type BoardUserSummary } from '@9board/shared';
 import {
   Check,
   ChevronDown,
@@ -21,9 +13,12 @@ import {
 } from 'lucide-react';
 import { useRef, useState, type KeyboardEvent, type SyntheticEvent } from 'react';
 import {
+  getBoardLabelsByKind,
   GROUP_PALETTE_COLORS,
   hasActiveFilters,
+  resolveLabelMeta,
   type BoardFiltersState,
+  type BoardViewKey,
   type GroupByMode,
 } from '../board.utils';
 import { FloatingPopover } from './FloatingPopover';
@@ -32,6 +27,7 @@ import { UserAvatar } from './UserAvatar';
 interface BoardHeaderProps {
   board: BoardDetail;
   users: BoardUserSummary[];
+  activeView: BoardViewKey;
   filters: BoardFiltersState;
   groupBy: GroupByMode;
   totalJobsCount: number;
@@ -53,6 +49,7 @@ const GROUP_BY_OPTIONS: Array<{ value: GroupByMode; label: string }> = [
 export function BoardHeader({
   board,
   users,
+  activeView,
   filters,
   groupBy,
   totalJobsCount,
@@ -88,6 +85,8 @@ export function BoardHeader({
   const [newGroupColor, setNewGroupColor] = useState<string>(GROUP_PALETTE_COLORS[0]);
 
   const filtersActive = hasActiveFilters(filters);
+  const statusLabels = getBoardLabelsByKind(board.labels, 'STATUS');
+  const priorityLabels = getBoardLabelsByKind(board.labels, 'PRIORITY');
 
   function startEditTitle() {
     setDraftTitle(board.name);
@@ -307,7 +306,9 @@ export function BoardHeader({
           >
             <Filter className="h-3.5 w-3.5" />
             <span>
-              {filters.status === 'ALL' ? 'Status' : JOB_STATUS_META[filters.status].label}
+              {filters.status === 'ALL'
+                ? 'Status'
+                : resolveLabelMeta(board.labels, 'STATUS', filters.status).label}
             </span>
             <ChevronDown className="h-3 w-3 opacity-70" />
           </button>
@@ -336,14 +337,14 @@ export function BoardHeader({
                 <span>Todos os status</span>
                 {filters.status === 'ALL' && <Check className="h-3.5 w-3.5 text-[#FACC15]" />}
               </button>
-              {JOB_STATUS_OPTIONS.map((opt) => {
-                const active = filters.status === opt.value;
+              {statusLabels.map((opt) => {
+                const active = filters.status === opt.key;
                 return (
                   <button
-                    key={opt.value}
+                    key={opt.id}
                     type="button"
                     onClick={() => {
-                      onFiltersChange({ ...filters, status: opt.value });
+                      onFiltersChange({ ...filters, status: opt.key });
                       setOpenMenu(null);
                     }}
                     className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs ${
@@ -382,7 +383,7 @@ export function BoardHeader({
             <span>
               {filters.priority === 'ALL'
                 ? 'Prioridade'
-                : JOB_PRIORITY_META[filters.priority].label}
+                : resolveLabelMeta(board.labels, 'PRIORITY', filters.priority).label}
             </span>
             <ChevronDown className="h-3 w-3 opacity-70" />
           </button>
@@ -411,14 +412,14 @@ export function BoardHeader({
                 <span>Todas as prioridades</span>
                 {filters.priority === 'ALL' && <Check className="h-3.5 w-3.5 text-[#FACC15]" />}
               </button>
-              {JOB_PRIORITY_OPTIONS.map((opt) => {
-                const active = filters.priority === opt.value;
+              {priorityLabels.map((opt) => {
+                const active = filters.priority === opt.key;
                 return (
                   <button
-                    key={opt.value}
+                    key={opt.id}
                     type="button"
                     onClick={() => {
-                      onFiltersChange({ ...filters, priority: opt.value });
+                      onFiltersChange({ ...filters, priority: opt.key });
                       setOpenMenu(null);
                     }}
                     className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs ${
@@ -568,60 +569,64 @@ export function BoardHeader({
         </div>
 
         <div className="flex items-center gap-2">
-          {/* Group By Selector */}
-          <button
-            ref={groupByBtnRef}
-            type="button"
-            onClick={() => {
-              setOpenMenu((prev) => (prev === 'groupBy' ? null : 'groupBy'));
-            }}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-              groupBy !== 'group'
-                ? 'border-[#FACC15]/50 bg-[#FACC15]/10 text-[#FACC15]'
-                : 'border-[#26292E] bg-[#16181A] text-[#D1D5DB] hover:border-[#3A3F47]'
-            }`}
-          >
-            <Layers className="h-3.5 w-3.5" />
-            <span>Agrupar por: {activeGroupByLabel}</span>
-            <ChevronDown className="h-3 w-3 opacity-70" />
-          </button>
+          {/* Group By Selector (Table view only; Kanban groups by Status and Float has its own toggle) */}
+          {activeView === 'table' && (
+            <>
+              <button
+                ref={groupByBtnRef}
+                type="button"
+                onClick={() => {
+                  setOpenMenu((prev) => (prev === 'groupBy' ? null : 'groupBy'));
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                  groupBy !== 'group'
+                    ? 'border-[#FACC15]/50 bg-[#FACC15]/10 text-[#FACC15]'
+                    : 'border-[#26292E] bg-[#16181A] text-[#D1D5DB] hover:border-[#3A3F47]'
+                }`}
+              >
+                <Layers className="h-3.5 w-3.5" />
+                <span>Agrupar por: {activeGroupByLabel}</span>
+                <ChevronDown className="h-3 w-3 opacity-70" />
+              </button>
 
-          <FloatingPopover
-            isOpen={openMenu === 'groupBy'}
-            anchorRef={groupByBtnRef}
-            onClose={() => {
-              setOpenMenu(null);
-            }}
-            align="end"
-            minWidth={204}
-          >
-            <div className="space-y-0.5 p-1">
-              <p className="px-2 py-1 text-[10px] font-semibold tracking-[0.08em] text-[#6B7280] uppercase">
-                Agrupar visualização
-              </p>
-              {GROUP_BY_OPTIONS.map((opt) => {
-                const active = groupBy === opt.value;
-                return (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    onClick={() => {
-                      onGroupByChange(opt.value);
-                      setOpenMenu(null);
-                    }}
-                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs ${
-                      active
-                        ? 'bg-[#1D2024] font-semibold text-[#F3F4F6]'
-                        : 'text-[#D1D5DB] hover:bg-[#1D2024]/70'
-                    }`}
-                  >
-                    <span>{opt.label}</span>
-                    {active && <Check className="h-3.5 w-3.5 text-[#FACC15]" />}
-                  </button>
-                );
-              })}
-            </div>
-          </FloatingPopover>
+              <FloatingPopover
+                isOpen={openMenu === 'groupBy'}
+                anchorRef={groupByBtnRef}
+                onClose={() => {
+                  setOpenMenu(null);
+                }}
+                align="end"
+                minWidth={204}
+              >
+                <div className="space-y-0.5 p-1">
+                  <p className="px-2 py-1 text-[10px] font-semibold tracking-[0.08em] text-[#6B7280] uppercase">
+                    Agrupar visualização
+                  </p>
+                  {GROUP_BY_OPTIONS.map((opt) => {
+                    const active = groupBy === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => {
+                          onGroupByChange(opt.value);
+                          setOpenMenu(null);
+                        }}
+                        className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs ${
+                          active
+                            ? 'bg-[#1D2024] font-semibold text-[#F3F4F6]'
+                            : 'text-[#D1D5DB] hover:bg-[#1D2024]/70'
+                        }`}
+                      >
+                        <span>{opt.label}</span>
+                        {active && <Check className="h-3.5 w-3.5 text-[#FACC15]" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </FloatingPopover>
+            </>
+          )}
 
           {/* + Novo Grupo */}
           {canManageStructure && (

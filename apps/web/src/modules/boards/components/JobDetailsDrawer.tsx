@@ -1,5 +1,7 @@
 import {
   isManagerRole,
+  type BoardColumnItem,
+  type BoardLabelItem,
   type BoardUserSummary,
   type JobItem,
   type JobUpdateItem,
@@ -8,12 +10,20 @@ import { FileText, Loader2, MessageSquare, RotateCcw, Save, Send, Trash2, X } fr
 import { useEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from 'react';
 import { useAuth } from '../../../features/auth';
 import { ApiError } from '../../../lib/api';
-import { formatAbsoluteDateTime, formatRelativeDateTime } from '../board.utils';
+import {
+  extractDateKey,
+  formatAbsoluteDateTime,
+  formatRelativeDateTime,
+  isJobStatusDone,
+} from '../board.utils';
 import { createJobUpdate, deleteJobUpdate, listJobUpdates } from '../boards.api';
 import { AssigneeCell } from './AssigneeCell';
+import { CustomColumnCell } from './CustomColumnCell';
 import { DueDateCell } from './DueDateCell';
+import { EstimatedHoursCell } from './EstimatedHoursCell';
 import type { JobUpdatePatch, StepUpdatePatch } from './JobRow';
 import { JobStepsPanel } from './JobStepsPanel';
+import type { LabelManagementHandlers } from './LabelEditorPopover';
 import { PriorityCell } from './PriorityCell';
 import { StatusCell } from './StatusCell';
 import { UserAvatar } from './UserAvatar';
@@ -26,9 +36,12 @@ interface JobGroupBadgeInfo {
   color: string;
 }
 
-interface JobDetailsDrawerProps {
+interface JobDetailsDrawerProps extends LabelManagementHandlers {
   job: JobItem | null;
   group: JobGroupBadgeInfo | null;
+  columns?: BoardColumnItem[] | undefined;
+  labels?: BoardLabelItem[] | undefined;
+  canManageLabels?: boolean | undefined;
   users: BoardUserSummary[];
   isModalBlockingEscape?: boolean;
   onClose: () => void;
@@ -50,6 +63,9 @@ function getApiErrorMessage(err: unknown, fallback: string): string {
 export function JobDetailsDrawer({
   job,
   group,
+  columns = [],
+  labels,
+  canManageLabels = false,
   users,
   isModalBlockingEscape = false,
   onClose,
@@ -61,6 +77,9 @@ export function JobDetailsDrawer({
   onDeleteStep,
   onSyncUpdatesCount,
   onToast,
+  onCreateLabel,
+  onUpdateLabel,
+  onDeleteLabel,
 }: JobDetailsDrawerProps) {
   const { user: currentUser } = useAuth();
 
@@ -336,6 +355,11 @@ export function JobDetailsDrawer({
     }
   }
 
+  const startDateKey = extractDateKey(jobForRender.startDate);
+  const dueDateKey = extractDateKey(jobForRender.dueDate);
+  const hasInvertedDates =
+    startDateKey !== null && dueDateKey !== null && startDateKey > dueDateKey;
+
   const isExpandedUI = isComposerExpanded || draftUpdate.trim().length > 0;
 
   return (
@@ -435,7 +459,7 @@ export function JobDetailsDrawer({
             )}
           </div>
 
-          {/* Compact Metadata Grid (Status, Prioridade, Responsável, Prazo) */}
+          {/* Compact Metadata Grid (Status, Prioridade, Início, Prazo, Responsável) */}
           <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-[#26292E] bg-[#121417] p-3">
             <div className="space-y-1">
               <span className="block px-0.5 text-[10px] font-semibold tracking-[0.06em] text-[#6B7280] uppercase">
@@ -443,9 +467,14 @@ export function JobDetailsDrawer({
               </span>
               <StatusCell
                 value={jobForRender.status}
+                labels={labels}
+                canManageLabels={canManageLabels}
                 onChange={(nextStatus) => {
                   onUpdateJob(jobForRender.id, { status: nextStatus });
                 }}
+                onCreateLabel={onCreateLabel}
+                onUpdateLabel={onUpdateLabel}
+                onDeleteLabel={onDeleteLabel}
               />
             </div>
 
@@ -455,24 +484,27 @@ export function JobDetailsDrawer({
               </span>
               <PriorityCell
                 value={jobForRender.priority}
+                labels={labels}
+                canManageLabels={canManageLabels}
                 onChange={(nextPriority) => {
                   onUpdateJob(jobForRender.id, { priority: nextPriority });
                 }}
+                onCreateLabel={onCreateLabel}
+                onUpdateLabel={onUpdateLabel}
+                onDeleteLabel={onDeleteLabel}
               />
             </div>
 
             <div className="space-y-1">
               <span className="block px-0.5 text-[10px] font-semibold tracking-[0.06em] text-[#6B7280] uppercase">
-                Responsável
+                Início
               </span>
-              <AssigneeCell
-                value={jobForRender.assignee}
-                users={users}
-                onChange={(user) => {
-                  onUpdateJob(jobForRender.id, {
-                    assigneeId: user ? user.id : null,
-                    assignee: user,
-                  });
+              <DueDateCell
+                value={jobForRender.startDate}
+                isCompleted={isJobStatusDone(jobForRender.status, labels)}
+                mode="start"
+                onChange={(nextStartDate) => {
+                  onUpdateJob(jobForRender.id, { startDate: nextStartDate });
                 }}
               />
             </div>
@@ -483,12 +515,47 @@ export function JobDetailsDrawer({
               </span>
               <DueDateCell
                 value={jobForRender.dueDate}
-                isCompleted={jobForRender.status === 'DONE'}
+                isCompleted={isJobStatusDone(jobForRender.status, labels)}
                 onChange={(nextDueDate) => {
                   onUpdateJob(jobForRender.id, { dueDate: nextDueDate });
                 }}
               />
             </div>
+
+            <div className="space-y-1">
+              <span className="block px-0.5 text-[10px] font-semibold tracking-[0.06em] text-[#6B7280] uppercase">
+                Responsáveis
+              </span>
+              <AssigneeCell
+                value={jobForRender.assignees}
+                users={users}
+                onChange={(nextAssignees) => {
+                  onUpdateJob(jobForRender.id, {
+                    assigneeIds: nextAssignees.map((u) => u.id),
+                    assignees: nextAssignees,
+                  });
+                }}
+              />
+            </div>
+
+            <div className="space-y-1">
+              <span className="block px-0.5 text-[10px] font-semibold tracking-[0.06em] text-[#6B7280] uppercase">
+                Horas estimadas
+              </span>
+              <EstimatedHoursCell
+                value={jobForRender.estimatedHours}
+                variant="drawer"
+                onChange={(nextHours) => {
+                  onUpdateJob(jobForRender.id, { estimatedHours: nextHours });
+                }}
+              />
+            </div>
+
+            {hasInvertedDates && (
+              <p className="col-span-2 px-0.5 text-[11px] font-medium text-[#FCD34D]">
+                A data de início está posterior ao prazo definido.
+              </p>
+            )}
           </div>
 
           {/* Drawer Tabs */}
@@ -697,6 +764,34 @@ export function JobDetailsDrawer({
             </div>
           ) : (
             <div className="space-y-6">
+              {/* Custom Columns & Links Section */}
+              {columns.length > 0 && (
+                <section className="space-y-2.5">
+                  <p className="text-[10px] font-semibold tracking-[0.08em] text-[#FACC15] uppercase">
+                    Links & Campos do Board
+                  </p>
+                  <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-[#26292E] bg-[#121417] p-3 sm:grid-cols-2">
+                    {columns.map((column) => (
+                      <div key={column.id} className="space-y-1">
+                        <span className="block px-0.5 text-[10px] font-semibold tracking-[0.06em] text-[#9CA3AF] uppercase">
+                          {column.name}
+                        </span>
+                        <CustomColumnCell
+                          column={column}
+                          value={jobForRender.columnValues[column.id]}
+                          variant="drawer"
+                          onChange={(nextValue) => {
+                            onUpdateJob(jobForRender.id, {
+                              columnValues: { [column.id]: nextValue },
+                            });
+                          }}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
               {/* Briefing / Description Section */}
               <section className="space-y-2">
                 <div className="flex items-center justify-between gap-2">

@@ -123,6 +123,7 @@ function StepRow({ step, users, variant, onUpdateStep, onDeleteStep }: StepRowPr
 
         <div className="grid grid-cols-[minmax(0,1fr)_104px_86px] items-center gap-2 pl-7">
           <AssigneeCell
+            multiple={false}
             value={step.assignee}
             users={users}
             compact
@@ -184,6 +185,7 @@ function StepRow({ step, users, variant, onUpdateStep, onDeleteStep }: StepRowPr
 
       <div>
         <AssigneeCell
+          multiple={false}
           value={step.assignee}
           users={users}
           compact

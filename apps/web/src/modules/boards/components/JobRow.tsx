@@ -1,11 +1,11 @@
-import {
-  JOB_PRIORITY_META,
-  JOB_STATUS_META,
-  type BoardUserSummary,
-  type JobItem,
-  type JobPriority,
-  type JobStatus,
-  type StepStatus,
+import type {
+  BoardColumnItem,
+  BoardLabelItem,
+  BoardUserSummary,
+  JobItem,
+  JobPriority,
+  JobStatus,
+  StepStatus,
 } from '@9board/shared';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
@@ -20,24 +20,31 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
-import { getContrastingTextColor } from '../board.utils';
+import { getContrastingTextColor, isJobStatusDone, resolveLabelMeta } from '../board.utils';
 import { AssigneeCell } from './AssigneeCell';
+import { CustomColumnCell } from './CustomColumnCell';
 import { DueDateCell } from './DueDateCell';
+import { EstimatedHoursCell } from './EstimatedHoursCell';
 import { JobStepsPanel } from './JobStepsPanel';
+import type { LabelManagementHandlers } from './LabelEditorPopover';
 import { PriorityCell } from './PriorityCell';
 import { StatusCell } from './StatusCell';
-import { UserAvatar } from './UserAvatar';
+import { AssigneeAvatarGroup } from './UserAvatar';
 
 export interface JobUpdatePatch {
   title?: string;
   description?: string | null;
   status?: JobStatus;
   priority?: JobPriority;
-  assigneeId?: string | null;
-  assignee?: BoardUserSummary | null;
+  assigneeIds?: string[];
+  assignees?: BoardUserSummary[];
+  estimatedHours?: number | null;
+  dailyHours?: Record<string, number> | null;
+  startDate?: string | null;
   dueDate?: string | null;
   groupId?: string;
   position?: number;
+  columnValues?: Record<string, string | null>;
 }
 
 export interface StepUpdatePatch {
@@ -45,16 +52,20 @@ export interface StepUpdatePatch {
   status?: StepStatus;
   assigneeId?: string | null;
   assignee?: BoardUserSummary | null;
+  startDate?: string | null;
   dueDate?: string | null;
 }
 
-interface JobRowProps {
+interface JobRowProps extends LabelManagementHandlers {
   job: JobItem;
   groupColor: string;
+  columns: BoardColumnItem[];
+  labels: BoardLabelItem[];
   users: BoardUserSummary[];
   isExpanded: boolean;
   isDndEnabled: boolean;
   isSelected: boolean;
+  canManageLabels: boolean;
   onToggleSelect: (jobId: string) => void;
   onToggleExpand: (jobId: string) => void;
   onUpdateJob: (jobId: string, patch: JobUpdatePatch) => void;
@@ -68,10 +79,13 @@ interface JobRowProps {
 export function JobRow({
   job,
   groupColor,
+  columns,
+  labels,
   users,
   isExpanded,
   isDndEnabled,
   isSelected,
+  canManageLabels,
   onToggleSelect,
   onToggleExpand,
   onUpdateJob,
@@ -80,6 +94,9 @@ export function JobRow({
   onCreateStep,
   onUpdateStep,
   onDeleteStep,
+  onCreateLabel,
+  onUpdateLabel,
+  onDeleteLabel,
 }: JobRowProps) {
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [draftTitle, setDraftTitle] = useState(job.title);
@@ -297,15 +314,15 @@ export function JobRow({
           </div>
         </td>
 
-        {/* Responsável */}
+        {/* Responsáveis */}
         <td className="border-r border-[#26292E]/60 px-2 py-1.5">
           <AssigneeCell
-            value={job.assignee}
+            value={job.assignees}
             users={users}
-            onChange={(user) => {
+            onChange={(nextAssignees) => {
               onUpdateJob(job.id, {
-                assigneeId: user ? user.id : null,
-                assignee: user,
+                assigneeIds: nextAssignees.map((u) => u.id),
+                assignees: nextAssignees,
               });
             }}
           />
@@ -315,9 +332,14 @@ export function JobRow({
         <td className="border-r border-[#26292E]/60 px-2 py-1.5">
           <StatusCell
             value={job.status}
+            labels={labels}
+            canManageLabels={canManageLabels}
             onChange={(nextStatus) => {
               onUpdateJob(job.id, { status: nextStatus });
             }}
+            onCreateLabel={onCreateLabel}
+            onUpdateLabel={onUpdateLabel}
+            onDeleteLabel={onDeleteLabel}
           />
         </td>
 
@@ -325,9 +347,14 @@ export function JobRow({
         <td className="border-r border-[#26292E]/60 px-2 py-1.5">
           <PriorityCell
             value={job.priority}
+            labels={labels}
+            canManageLabels={canManageLabels}
             onChange={(nextPriority) => {
               onUpdateJob(job.id, { priority: nextPriority });
             }}
+            onCreateLabel={onCreateLabel}
+            onUpdateLabel={onUpdateLabel}
+            onDeleteLabel={onDeleteLabel}
           />
         </td>
 
@@ -335,12 +362,37 @@ export function JobRow({
         <td className="border-r border-[#26292E]/60 px-2 py-1.5">
           <DueDateCell
             value={job.dueDate}
-            isCompleted={job.status === 'DONE'}
+            isCompleted={isJobStatusDone(job.status, labels)}
             onChange={(nextDueDate) => {
               onUpdateJob(job.id, { dueDate: nextDueDate });
             }}
           />
         </td>
+
+        {/* Horas Estimadas */}
+        <td className="border-r border-[#26292E]/60 px-2 py-1.5">
+          <EstimatedHoursCell
+            value={job.estimatedHours}
+            onChange={(nextHours) => {
+              onUpdateJob(job.id, { estimatedHours: nextHours });
+            }}
+          />
+        </td>
+
+        {/* Colunas Customizáveis */}
+        {columns.map((column) => (
+          <td key={column.id} className="border-r border-[#26292E]/60 px-2 py-1.5">
+            <CustomColumnCell
+              column={column}
+              value={job.columnValues[column.id]}
+              onChange={(nextValue) => {
+                onUpdateJob(job.id, {
+                  columnValues: { [column.id]: nextValue },
+                });
+              }}
+            />
+          </td>
+        ))}
 
         {/* Quick row actions */}
         <td className="px-2 py-1.5 text-center">
@@ -360,7 +412,7 @@ export function JobRow({
 
       {isExpanded && !isDragging && (
         <tr className="border-b border-[#26292E]">
-          <td colSpan={6} className="p-0">
+          <td colSpan={7 + columns.length} className="p-0">
             <JobStepsPanel
               jobId={job.id}
               steps={job.steps}
@@ -380,12 +432,13 @@ export function JobRow({
 interface JobDragOverlayProps {
   job: JobItem;
   groupColor: string;
+  labels?: ReadonlyArray<BoardLabelItem> | undefined;
 }
 
-export function JobDragOverlay({ job, groupColor }: JobDragOverlayProps) {
-  const statusMeta = JOB_STATUS_META[job.status];
+export function JobDragOverlay({ job, groupColor, labels }: JobDragOverlayProps) {
+  const statusMeta = resolveLabelMeta(labels, 'STATUS', job.status);
   const statusTextColor = getContrastingTextColor(statusMeta.color);
-  const priorityMeta = JOB_PRIORITY_META[job.priority];
+  const priorityMeta = resolveLabelMeta(labels, 'PRIORITY', job.priority);
 
   return (
     <div
@@ -396,14 +449,11 @@ export function JobDragOverlay({ job, groupColor }: JobDragOverlayProps) {
       <span className="min-w-0 flex-1 truncate text-xs font-semibold text-[#F3F4F6]">
         {job.title}
       </span>
-      {job.assignee && (
-        <UserAvatar
-          id={job.assignee.id}
-          name={job.assignee.name}
-          avatarUrl={job.assignee.avatarUrl}
-          size="xs"
-        />
-      )}
+      <AssigneeAvatarGroup
+        assignees={job.assignees}
+        size="xs"
+        ringClassName="ring-2 ring-[#1D2024]"
+      />
       <span
         style={{ backgroundColor: statusMeta.color, color: statusTextColor }}
         className="shrink-0 rounded-md px-2.5 py-1 text-[11px] font-semibold"
