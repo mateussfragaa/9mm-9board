@@ -1,23 +1,30 @@
-import { useEffect, useState } from 'react';
+import type { BoardSummary, BoardUserSummary, BoardView } from '@9board/shared';
+import { LayoutGrid, Loader2, Plus } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
 import { AppShell } from './components/AppShell';
 import { AdminPage } from './features/admin';
 import { AuthProvider, useAuth } from './features/auth';
 import { LoginPage } from './features/auth/LoginPage';
+import { BoardPage, CreateBoardModal, listBoards, listWorkspaceUsers } from './modules/boards';
 
-type ModuleStatus = 'Concluído' | 'Ativo' | 'Planejado';
+type AppRoute =
+  | { view: 'admin' }
+  | { view: 'board'; boardId: string | null };
 
-interface SprintModule {
-  code: string;
-  title: string;
-  status: ModuleStatus;
+function parseLocationRoute(): AppRoute {
+  if (typeof window === 'undefined') {
+    return { view: 'board', boardId: null };
+  }
+  const { pathname, hash } = window.location;
+  if (hash === '#admin' || pathname === '/admin' || pathname.startsWith('/admin/')) {
+    return { view: 'admin' };
+  }
+  const boardMatch = /^\/boards\/([^/]+)\/?$/.exec(pathname);
+  if (boardMatch?.[1]) {
+    return { view: 'board', boardId: decodeURIComponent(boardMatch[1]) };
+  }
+  return { view: 'board', boardId: null };
 }
-
-const SPRINT_MODULES: SprintModule[] = [
-  { code: 'Sprint 0', title: 'Monorepo, Prisma Base & CI', status: 'Concluído' },
-  { code: 'Módulo 1', title: 'Auth Slack OAuth 2.0 (@9mm.com.br)', status: 'Concluído' },
-  { code: 'Módulo 2', title: 'Painel Admin, Grupos & Auditoria', status: 'Concluído' },
-  { code: 'Módulo 3', title: 'Core 9Board: Pautas, Etapas & Drawer', status: 'Planejado' },
-];
 
 function LoadingScreen() {
   return (
@@ -37,95 +44,170 @@ function LoadingScreen() {
   );
 }
 
-function MainDashboardContent() {
-  const { user } = useAuth();
-
+function EmptyBoardsState({ onCreateBoard }: { onCreateBoard: () => void }) {
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
-      <div className="space-y-1">
-        <p className="text-[11px] font-semibold tracking-[0.08em] text-[#FACC15] uppercase">
-          CONTROLE CENTRAL
-        </p>
-        <h2 className="text-xl font-semibold text-[#F3F4F6]">9Board — Área de Pautas & Jobs</h2>
-        <p className="text-sm text-[#9CA3AF]">
-          Bem-vindo(a), <span className="font-medium text-[#F3F4F6]">{user?.name}</span>. Sistema
-          operacional de pautas e demandas da 9mm Propaganda.
-        </p>
+    <div className="mx-auto mt-14 max-w-lg rounded-2xl border border-[#26292E] bg-[#16181A] p-8 text-center shadow-xl">
+      <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-[#FACC15]/30 bg-[#FACC15]/10 text-[#FACC15]">
+        <LayoutGrid className="h-7 w-7" />
       </div>
-
-      <section className="rounded-xl border border-[#26292E] bg-[#16181A] p-5">
-        <div className="mb-4 flex items-center justify-between border-b border-[#26292E] pb-3">
-          <div className="flex items-center gap-2.5">
-            <span className="h-4 w-1 rounded-full bg-[#FACC15]" aria-hidden="true" />
-            <span className="text-xs font-semibold tracking-wider text-[#F3F4F6] uppercase">
-              ROADMAP DE IMPLEMENTAÇÃO
-            </span>
-          </div>
-          <span className="rounded bg-[#0E1012] px-2 py-0.5 font-mono text-xs text-[#9CA3AF]">
-            #0E1012 · #16181A · #FACC15
-          </span>
-        </div>
-
-        <div className="grid gap-3 sm:grid-cols-2">
-          {SPRINT_MODULES.map((item) => (
-            <div
-              key={item.code}
-              className="flex items-center justify-between rounded-lg border border-[#26292E] bg-[#0E1012] px-4 py-3"
-            >
-              <div>
-                <p className="text-[11px] font-semibold tracking-wider text-[#FACC15] uppercase">
-                  {item.code}
-                </p>
-                <p className="text-sm font-medium text-[#F3F4F6]">{item.title}</p>
-              </div>
-              <span
-                className={`rounded-full border px-2.5 py-0.5 text-xs ${
-                  item.status === 'Concluído'
-                    ? 'border-[#22C55E]/30 bg-[#22C55E]/10 text-[#22C55E]'
-                    : item.status === 'Ativo'
-                      ? 'border-[#FACC15]/30 bg-[#FACC15]/10 text-[#FACC15]'
-                      : 'border-[#26292E] bg-[#16181A] text-[#9CA3AF]'
-                }`}
-              >
-                {item.status}
-              </span>
-            </div>
-          ))}
-        </div>
-      </section>
+      <p className="mt-4 text-[11px] font-semibold tracking-[0.08em] text-[#FACC15] uppercase">
+        9BOARD WORKSPACE
+      </p>
+      <h2 className="mt-1 text-xl font-bold text-[#F3F4F6]">Crie o seu primeiro board</h2>
+      <p className="mt-2 text-xs leading-relaxed text-[#9CA3AF]">
+        Organize pautas, campanhas, clientes e demandas da 9mm em tabelas colaborativas com
+        grupos, subetapas e responsáveis.
+      </p>
+      <button
+        type="button"
+        onClick={onCreateBoard}
+        className="mt-6 inline-flex items-center gap-2 rounded-lg bg-[#FACC15] px-5 py-2.5 text-xs font-semibold text-[#0E1012] transition-colors hover:bg-[#EAB308]"
+      >
+        <Plus className="h-4 w-4" />
+        Criar primeiro board
+      </button>
     </div>
   );
 }
 
 function AppContent() {
-  const { user, isLoading, isAuthenticated } = useAuth();
-  const [currentView, setCurrentView] = useState<'board' | 'admin'>(() => {
-    return typeof window !== 'undefined' && window.location.hash === '#admin' ? 'admin' : 'board';
-  });
+  const { user, isLoading: isAuthLoading, isAuthenticated } = useAuth();
+  const [route, setRoute] = useState<AppRoute>(() => parseLocationRoute());
+  const [activeView, setActiveView] = useState<BoardView>('Tabela');
+
+  const [boards, setBoards] = useState<BoardSummary[]>([]);
+  const [isLoadingBoards, setIsLoadingBoards] = useState(false);
+  const [hasLoadedBoards, setHasLoadedBoards] = useState(false);
+
+  const [workspaceUsers, setWorkspaceUsers] = useState<BoardUserSummary[]>([]);
+  const [isCreateBoardOpen, setIsCreateBoardOpen] = useState(false);
+  const [focusQuickAddSignal, setFocusQuickAddSignal] = useState(0);
 
   const isAdmin = user?.role === 'ADMIN';
 
+  const navigateTo = useCallback((path: string, nextRoute: AppRoute, replace = false) => {
+    if (typeof window !== 'undefined') {
+      if (replace) {
+        window.history.replaceState(null, '', path);
+      } else {
+        window.history.pushState(null, '', path);
+      }
+    }
+    setRoute(nextRoute);
+  }, []);
+
+  // Listen to browser Back / Forward
+  useEffect(() => {
+    function handlePopState() {
+      setRoute(parseLocationRoute());
+    }
+    window.addEventListener('popstate', handlePopState);
+    window.addEventListener('hashchange', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener('hashchange', handlePopState);
+    };
+  }, []);
+
   // Fallback to board if non-admin tries to open admin
   useEffect(() => {
-    if (!isAdmin && currentView === 'admin') {
-      setCurrentView('board');
-      window.location.hash = '';
+    if (!isAdmin && route.view === 'admin') {
+      const firstId = boards[0]?.id ?? null;
+      navigateTo(firstId ? `/boards/${firstId}` : '/', { view: 'board', boardId: firstId }, true);
     }
-  }, [isAdmin, currentView]);
+  }, [isAdmin, route.view, boards, navigateTo]);
+
+  // Load boards & workspace users after authentication
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setBoards([]);
+      setWorkspaceUsers([]);
+      setHasLoadedBoards(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsLoadingBoards(true);
+
+    void Promise.all([listBoards(), listWorkspaceUsers()])
+      .then(([boardsRes, usersRes]) => {
+        if (cancelled) return;
+        setBoards(boardsRes.boards);
+        setWorkspaceUsers(usersRes.users);
+        setHasLoadedBoards(true);
+      })
+      .catch((err: unknown) => {
+        console.error('Erro ao carregar dados iniciais de boards:', err);
+        if (!cancelled) {
+          setHasLoadedBoards(true);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsLoadingBoards(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated]);
+
+  // Redirect automatically to first board when in board area without ID in URL
+  useEffect(() => {
+    if (!isAuthenticated || !hasLoadedBoards) return;
+    if (route.view === 'board' && route.boardId === null && boards.length > 0) {
+      const firstBoard = boards[0];
+      if (firstBoard) {
+        navigateTo(`/boards/${firstBoard.id}`, { view: 'board', boardId: firstBoard.id }, true);
+      }
+    }
+  }, [isAuthenticated, hasLoadedBoards, route, boards, navigateTo]);
+
+  const handleBoardSummaryUpdated = useCallback((updated: BoardSummary) => {
+    setBoards((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+  }, []);
+
+  function handleSelectBoard(boardId: string) {
+    setActiveView('Tabela');
+    navigateTo(`/boards/${boardId}`, { view: 'board', boardId });
+  }
+
+  function handleBoardCreated(newBoard: BoardSummary) {
+    setBoards((prev) => [...prev, newBoard]);
+    setActiveView('Tabela');
+    navigateTo(`/boards/${newBoard.id}`, { view: 'board', boardId: newBoard.id });
+  }
 
   function handleNavigateAdmin() {
     if (isAdmin) {
-      setCurrentView('admin');
-      window.location.hash = 'admin';
+      navigateTo('/admin', { view: 'admin' });
     }
   }
 
-  function handleNavigateBoard() {
-    setCurrentView('board');
-    window.location.hash = '';
+  function handleBackToBoard() {
+    const targetId = boards[0]?.id ?? null;
+    navigateTo(targetId ? `/boards/${targetId}` : '/', { view: 'board', boardId: targetId });
   }
 
-  if (isLoading) {
+  function handleQuickNewJob() {
+    if (boards.length === 0) {
+      setIsCreateBoardOpen(true);
+      return;
+    }
+    if (route.view !== 'board' || !route.boardId) {
+      const firstId = boards[0]?.id;
+      if (firstId) {
+        navigateTo(`/boards/${firstId}`, { view: 'board', boardId: firstId });
+      }
+    }
+    if (activeView !== 'Tabela') {
+      setActiveView('Tabela');
+    }
+    setFocusQuickAddSignal((prev) => prev + 1);
+  }
+
+  if (isAuthLoading) {
     return <LoadingScreen />;
   }
 
@@ -133,20 +215,87 @@ function AppContent() {
     return <LoginPage />;
   }
 
-  const isSettingsActive = currentView === 'admin' && isAdmin;
+  const isSettingsActive = route.view === 'admin' && isAdmin;
+  const activeBoardId = route.view === 'board' ? route.boardId : null;
 
   return (
-    <AppShell
-      isSettingsActive={isSettingsActive}
-      onOpenSettings={handleNavigateAdmin}
-      onBackToBoard={handleNavigateBoard}
-    >
-      {isSettingsActive ? (
-        <AdminPage onBackToBoard={handleNavigateBoard} />
-      ) : (
-        <MainDashboardContent />
-      )}
-    </AppShell>
+    <>
+      <AppShell
+        boards={boards}
+        isLoadingBoards={isLoadingBoards}
+        activeBoardId={activeBoardId}
+        activeView={activeView}
+        onChangeView={setActiveView}
+        onSelectBoard={handleSelectBoard}
+        onOpenCreateBoard={() => {
+          setIsCreateBoardOpen(true);
+        }}
+        onQuickNewJob={handleQuickNewJob}
+        isSettingsActive={isSettingsActive}
+        onOpenSettings={handleNavigateAdmin}
+        onBackToBoard={handleBackToBoard}
+      >
+        {isSettingsActive ? (
+          <AdminPage onBackToBoard={handleBackToBoard} />
+        ) : !hasLoadedBoards ? (
+          <div className="flex min-h-[60vh] flex-col items-center justify-center gap-3 text-[#9CA3AF]">
+            <Loader2 className="h-6 w-6 animate-spin text-[#FACC15]" />
+            <p className="text-xs">Carregando boards...</p>
+          </div>
+        ) : activeBoardId === null ? (
+          <EmptyBoardsState
+            onCreateBoard={() => {
+              setIsCreateBoardOpen(true);
+            }}
+          />
+        ) : activeView !== 'Tabela' ? (
+          <div className="mx-auto mt-14 max-w-md rounded-2xl border border-[#26292E] bg-[#16181A] p-7 text-center">
+            <p className="text-[10px] font-semibold tracking-[0.08em] text-[#FACC15] uppercase">
+              MÓDULO 5 · EM BREVE
+            </p>
+            <h2 className="mt-1 text-base font-semibold text-[#F3F4F6]">
+              Visualização {activeView}
+            </h2>
+            <p className="mt-1.5 text-xs text-[#9CA3AF]">
+              Esta visualização será habilitada nas próximas etapas. Utilize a visão Tabela para
+              gerenciar o board completo.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveView('Tabela');
+              }}
+              className="mt-5 rounded-lg bg-[#FACC15] px-4 py-2 text-xs font-semibold text-[#0E1012] hover:bg-[#EAB308]"
+            >
+              Voltar para Tabela
+            </button>
+          </div>
+        ) : (
+          <BoardPage
+            boardId={activeBoardId}
+            users={workspaceUsers}
+            focusQuickAddSignal={focusQuickAddSignal}
+            onBoardSummaryUpdated={handleBoardSummaryUpdated}
+            onFallbackToFirstBoard={() => {
+              const firstId = boards[0]?.id ?? null;
+              navigateTo(
+                firstId ? `/boards/${firstId}` : '/',
+                { view: 'board', boardId: firstId },
+                true,
+              );
+            }}
+          />
+        )}
+      </AppShell>
+
+      <CreateBoardModal
+        isOpen={isCreateBoardOpen}
+        onClose={() => {
+          setIsCreateBoardOpen(false);
+        }}
+        onCreated={handleBoardCreated}
+      />
+    </>
   );
 }
 

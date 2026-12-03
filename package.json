@@ -21,6 +21,7 @@
     "db:generate": "pnpm --filter @9board/api db:generate",
     "db:migrate": "pnpm --filter @9board/api db:migrate",
     "db:studio": "pnpm --filter @9board/api db:studio",
+    "db:seed": "pnpm --filter @9board/api db:seed",
     "docker:up": "docker compose -f docker/docker-compose.yml up -d",
     "docker:down": "docker compose -f docker/docker-compose.yml down"
   },

@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "db:generate": "node --env-file-if-exists=../../.env node_modules/prisma/build/index.js generate",
     "db:migrate": "node --env-file-if-exists=../../.env node_modules/prisma/build/index.js migrate dev",
-    "db:studio": "node --env-file-if-exists=../../.env node_modules/prisma/build/index.js studio"
+    "db:studio": "node --env-file-if-exists=../../.env node_modules/prisma/build/index.js studio",
+    "db:seed": "tsx --env-file-if-exists=../../.env prisma/seed.ts"
   },
   "dependencies": {
     "@9board/shared": "workspace:*",

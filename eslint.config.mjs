@@ -19,7 +19,9 @@ export default tseslint.config(
   {
     languageOptions: {
       parserOptions: {
-        projectService: true,
+        projectService: {
+          allowDefaultProject: ['apps/api/prisma/*.ts'],
+        },
         tsconfigRootDir: import.meta.dirname,
       },
     },
@@ -55,7 +57,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['**/*.{js,mjs,cjs}', 'apps/web/vite.config.ts'],
+    files: ['**/*.{js,mjs,cjs}', 'apps/web/vite.config.ts', 'apps/api/prisma/*.ts'],
     ...tseslint.configs.disableTypeChecked,
   },
   eslintConfigPrettier,
