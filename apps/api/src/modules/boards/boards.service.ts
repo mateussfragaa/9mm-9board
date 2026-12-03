@@ -1,5 +1,6 @@
 import {
   DEFAULT_BOARD_GROUPS,
+  isManagerRole,
   type BoardDetail,
   type BoardGroupSummary,
   type BoardSummary,
@@ -14,6 +15,7 @@ import {
   type JobStatus,
   type JobStepItem,
   type JobUpdateItem,
+  type MyWorkJobItem,
   type UpdateBoardBody,
   type UpdateBoardGroupBody,
   type UpdateJobBody,
@@ -27,13 +29,102 @@ import {
   jobFullInclude,
   jobStepInclude,
   jobUpdateInclude,
+  myWorkJobInclude,
   serializeBoardDetail,
   serializeBoardGroup,
   serializeBoardSummary,
   serializeJob,
   serializeJobStep,
   serializeJobUpdate,
+  serializeMyWorkJob,
 } from './boards.serializers.js';
+
+export interface ActorContext {
+  id: string;
+  role: UserRole;
+}
+
+function buildVisibleJobWhere(userId: string): Prisma.JobWhereInput {
+  return {
+    OR: [{ assigneeId: userId }, { steps: { some: { assigneeId: userId } } }],
+  };
+}
+
+async function ensureBoardAccess(boardId: string, actor: ActorContext): Promise<void> {
+  if (isManagerRole(actor.role)) return;
+
+  const visibleCount = await prisma.job.count({
+    where: {
+      boardId,
+      ...buildVisibleJobWhere(actor.id),
+    },
+  });
+
+  if (visibleCount === 0) {
+    throw new HttpError(403, 'FORBIDDEN', 'Você não tem permissão para acessar este board.');
+  }
+}
+
+async function ensureJobAccess(
+  jobId: string,
+  actor: ActorContext,
+): Promise<{ id: string; boardId: string }> {
+  const job = await prisma.job.findUnique({
+    where: { id: jobId },
+    select: {
+      id: true,
+      boardId: true,
+      assigneeId: true,
+      steps: {
+        select: { assigneeId: true },
+      },
+    },
+  });
+
+  if (!job) {
+    throw new HttpError(404, 'JOB_NOT_FOUND', 'Job não encontrado.');
+  }
+
+  if (!isManagerRole(actor.role)) {
+    const hasAccess =
+      job.assigneeId === actor.id || job.steps.some((step) => step.assigneeId === actor.id);
+    if (!hasAccess) {
+      throw new HttpError(403, 'FORBIDDEN', 'Você não tem permissão para acessar este job.');
+    }
+  }
+
+  return { id: job.id, boardId: job.boardId };
+}
+
+async function ensureStepAccess(stepId: string, actor: ActorContext): Promise<void> {
+  const existing = await prisma.jobStep.findUnique({
+    where: { id: stepId },
+    select: {
+      id: true,
+      job: {
+        select: {
+          assigneeId: true,
+          steps: {
+            select: { assigneeId: true },
+          },
+        },
+      },
+    },
+  });
+
+  if (!existing) {
+    throw new HttpError(404, 'JOB_STEP_NOT_FOUND', 'Subetapa não encontrada.');
+  }
+
+  if (!isManagerRole(actor.role)) {
+    const hasAccess =
+      existing.job.assigneeId === actor.id ||
+      existing.job.steps.some((step) => step.assigneeId === actor.id);
+    if (!hasAccess) {
+      throw new HttpError(403, 'FORBIDDEN', 'Você não tem permissão para alterar esta subetapa.');
+    }
+  }
+}
 
 async function ensureUserExists(userId: string): Promise<void> {
   const user = await prisma.user.findUnique({
@@ -93,18 +184,39 @@ function buildJobFilterWhere(query: GetBoardQuery): Prisma.JobWhereInput {
 
 // --- Boards ---
 
-export async function listBoards(): Promise<BoardSummary[]> {
+export async function listBoards(actor: ActorContext): Promise<BoardSummary[]> {
+  const isManager = isManagerRole(actor.role);
+  const visibleWhere = buildVisibleJobWhere(actor.id);
+
   const boards = await prisma.board.findMany({
-    where: { isArchived: false },
+    where: {
+      isArchived: false,
+      ...(isManager ? {} : { jobs: { some: visibleWhere } }),
+    },
     include: {
       _count: {
-        select: { jobs: true },
+        select: {
+          jobs: isManager ? true : { where: visibleWhere },
+        },
       },
     },
     orderBy: [{ position: 'asc' }, { createdAt: 'asc' }],
   });
 
   return boards.map(serializeBoardSummary);
+}
+
+export async function listMyWorkJobs(userId: string): Promise<MyWorkJobItem[]> {
+  const jobs = await prisma.job.findMany({
+    where: {
+      board: { isArchived: false },
+      ...buildVisibleJobWhere(userId),
+    },
+    include: myWorkJobInclude,
+    orderBy: [{ dueDate: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }],
+  });
+
+  return jobs.map(serializeMyWorkJob);
 }
 
 export async function createBoard(body: CreateBoardBody, userId: string): Promise<BoardSummary> {
@@ -144,8 +256,19 @@ export async function createBoard(body: CreateBoardBody, userId: string): Promis
   return serializeBoardSummary(board);
 }
 
-export async function getBoardById(boardId: string, query: GetBoardQuery): Promise<BoardDetail> {
-  const jobWhere = buildJobFilterWhere(query);
+export async function getBoardById(
+  boardId: string,
+  query: GetBoardQuery,
+  actor: ActorContext,
+): Promise<BoardDetail> {
+  const isManager = isManagerRole(actor.role);
+  const filterWhere = buildJobFilterWhere(query);
+  const visibleWhere = buildVisibleJobWhere(actor.id);
+  const jobWhere: Prisma.JobWhereInput = isManager
+    ? filterWhere
+    : Object.keys(filterWhere).length > 0
+      ? { AND: [filterWhere, visibleWhere] }
+      : visibleWhere;
 
   const board = await prisma.board.findUnique({
     where: { id: boardId },
@@ -166,6 +289,8 @@ export async function getBoardById(boardId: string, query: GetBoardQuery): Promi
   if (!board) {
     throw new HttpError(404, 'BOARD_NOT_FOUND', 'Board não encontrado.');
   }
+
+  await ensureBoardAccess(boardId, actor);
 
   return serializeBoardDetail(board);
 }
@@ -295,7 +420,7 @@ export async function deleteBoardGroup(groupId: string): Promise<void> {
 export async function createJob(
   boardId: string,
   body: CreateJobBody,
-  userId: string,
+  actor: ActorContext,
 ): Promise<JobItem> {
   const group = await prisma.boardGroup.findUnique({
     where: { id: body.groupId },
@@ -310,8 +435,13 @@ export async function createJob(
     );
   }
 
-  if (body.assigneeId) {
-    await ensureUserExists(body.assigneeId);
+  await ensureBoardAccess(boardId, actor);
+
+  const resolvedAssigneeId =
+    body.assigneeId !== undefined ? body.assigneeId : isManagerRole(actor.role) ? null : actor.id;
+
+  if (resolvedAssigneeId) {
+    await ensureUserExists(resolvedAssigneeId);
   }
   if (body.sectorId) {
     await ensureSectorExists(body.sectorId);
@@ -336,12 +466,12 @@ export async function createJob(
       description: body.description ?? null,
       status,
       priority: body.priority,
-      assigneeId: body.assigneeId ?? null,
+      assigneeId: resolvedAssigneeId,
       sectorId: body.sectorId ?? null,
       startDate: body.startDate ? new Date(body.startDate) : null,
       dueDate: body.dueDate ? new Date(body.dueDate) : null,
       position,
-      createdById: userId,
+      createdById: actor.id,
     },
     include: jobFullInclude,
   });
@@ -349,15 +479,12 @@ export async function createJob(
   return serializeJob(job);
 }
 
-export async function updateJob(jobId: string, body: UpdateJobBody): Promise<JobItem> {
-  const existing = await prisma.job.findUnique({
-    where: { id: jobId },
-    select: { id: true, boardId: true },
-  });
-
-  if (!existing) {
-    throw new HttpError(404, 'JOB_NOT_FOUND', 'Job não encontrado.');
-  }
+export async function updateJob(
+  jobId: string,
+  body: UpdateJobBody,
+  actor: ActorContext,
+): Promise<JobItem> {
+  const existing = await ensureJobAccess(jobId, actor);
 
   let nextBoardId: string | undefined;
   if (body.groupId !== undefined) {
@@ -367,6 +494,9 @@ export async function updateJob(jobId: string, body: UpdateJobBody): Promise<Job
     });
     if (!targetGroup) {
       throw new HttpError(404, 'BOARD_GROUP_NOT_FOUND', 'Grupo de destino não encontrado.');
+    }
+    if (targetGroup.boardId !== existing.boardId) {
+      await ensureBoardAccess(targetGroup.boardId, actor);
     }
     nextBoardId = targetGroup.boardId;
   }
@@ -405,8 +535,24 @@ export async function updateJob(jobId: string, body: UpdateJobBody): Promise<Job
   return serializeJob(updated);
 }
 
-export async function bulkUpdateJobs(body: BulkJobsBody): Promise<number> {
+export async function bulkUpdateJobs(body: BulkJobsBody, actor: ActorContext): Promise<number> {
   const uniqueIds = Array.from(new Set(body.jobIds));
+
+  if (!isManagerRole(actor.role)) {
+    const accessibleCount = await prisma.job.count({
+      where: {
+        id: { in: uniqueIds },
+        ...buildVisibleJobWhere(actor.id),
+      },
+    });
+    if (accessibleCount !== uniqueIds.length) {
+      throw new HttpError(
+        403,
+        'FORBIDDEN',
+        'Você não tem permissão para alterar um ou mais jobs selecionados.',
+      );
+    }
+  }
 
   switch (body.action) {
     case 'updateStatus': {
@@ -444,6 +590,7 @@ export async function bulkUpdateJobs(body: BulkJobsBody): Promise<number> {
       if (!targetGroup) {
         throw new HttpError(404, 'BOARD_GROUP_NOT_FOUND', 'Grupo de destino não encontrado.');
       }
+      await ensureBoardAccess(targetGroup.boardId, actor);
       const result = await prisma.job.updateMany({
         where: { id: { in: uniqueIds } },
         data: {
@@ -463,15 +610,8 @@ export async function bulkUpdateJobs(body: BulkJobsBody): Promise<number> {
   }
 }
 
-export async function deleteJob(jobId: string): Promise<void> {
-  const existing = await prisma.job.findUnique({
-    where: { id: jobId },
-    select: { id: true },
-  });
-
-  if (!existing) {
-    throw new HttpError(404, 'JOB_NOT_FOUND', 'Job não encontrado.');
-  }
+export async function deleteJob(jobId: string, actor: ActorContext): Promise<void> {
+  await ensureJobAccess(jobId, actor);
 
   await prisma.job.delete({
     where: { id: jobId },
@@ -480,15 +620,12 @@ export async function deleteJob(jobId: string): Promise<void> {
 
 // --- Job Steps ---
 
-export async function createJobStep(jobId: string, body: CreateJobStepBody): Promise<JobStepItem> {
-  const job = await prisma.job.findUnique({
-    where: { id: jobId },
-    select: { id: true },
-  });
-
-  if (!job) {
-    throw new HttpError(404, 'JOB_NOT_FOUND', 'Job não encontrado.');
-  }
+export async function createJobStep(
+  jobId: string,
+  body: CreateJobStepBody,
+  actor: ActorContext,
+): Promise<JobStepItem> {
+  await ensureJobAccess(jobId, actor);
 
   if (body.assigneeId) {
     await ensureUserExists(body.assigneeId);
@@ -518,15 +655,12 @@ export async function createJobStep(jobId: string, body: CreateJobStepBody): Pro
   return serializeJobStep(step);
 }
 
-export async function updateJobStep(stepId: string, body: UpdateJobStepBody): Promise<JobStepItem> {
-  const existing = await prisma.jobStep.findUnique({
-    where: { id: stepId },
-    select: { id: true },
-  });
-
-  if (!existing) {
-    throw new HttpError(404, 'JOB_STEP_NOT_FOUND', 'Subetapa não encontrada.');
-  }
+export async function updateJobStep(
+  stepId: string,
+  body: UpdateJobStepBody,
+  actor: ActorContext,
+): Promise<JobStepItem> {
+  await ensureStepAccess(stepId, actor);
 
   if (body.assigneeId !== undefined && body.assigneeId !== null) {
     await ensureUserExists(body.assigneeId);
@@ -549,15 +683,8 @@ export async function updateJobStep(stepId: string, body: UpdateJobStepBody): Pr
   return serializeJobStep(step);
 }
 
-export async function deleteJobStep(stepId: string): Promise<void> {
-  const existing = await prisma.jobStep.findUnique({
-    where: { id: stepId },
-    select: { id: true },
-  });
-
-  if (!existing) {
-    throw new HttpError(404, 'JOB_STEP_NOT_FOUND', 'Subetapa não encontrada.');
-  }
+export async function deleteJobStep(stepId: string, actor: ActorContext): Promise<void> {
+  await ensureStepAccess(stepId, actor);
 
   await prisma.jobStep.delete({
     where: { id: stepId },
@@ -566,15 +693,8 @@ export async function deleteJobStep(stepId: string): Promise<void> {
 
 // --- Job Updates ---
 
-export async function listJobUpdates(jobId: string): Promise<JobUpdateItem[]> {
-  const job = await prisma.job.findUnique({
-    where: { id: jobId },
-    select: { id: true },
-  });
-
-  if (!job) {
-    throw new HttpError(404, 'JOB_NOT_FOUND', 'Job não encontrado.');
-  }
+export async function listJobUpdates(jobId: string, actor: ActorContext): Promise<JobUpdateItem[]> {
+  await ensureJobAccess(jobId, actor);
 
   const updates = await prisma.jobUpdate.findMany({
     where: { jobId },
@@ -588,21 +708,14 @@ export async function listJobUpdates(jobId: string): Promise<JobUpdateItem[]> {
 export async function createJobUpdate(
   jobId: string,
   body: CreateJobUpdateBody,
-  authorId: string,
+  actor: ActorContext,
 ): Promise<JobUpdateItem> {
-  const job = await prisma.job.findUnique({
-    where: { id: jobId },
-    select: { id: true },
-  });
-
-  if (!job) {
-    throw new HttpError(404, 'JOB_NOT_FOUND', 'Job não encontrado.');
-  }
+  await ensureJobAccess(jobId, actor);
 
   const update = await prisma.jobUpdate.create({
     data: {
       jobId,
-      authorId,
+      authorId: actor.id,
       content: body.content,
     },
     include: jobUpdateInclude,
@@ -611,25 +724,23 @@ export async function createJobUpdate(
   return serializeJobUpdate(update);
 }
 
-export async function deleteJobUpdate(
-  updateId: string,
-  actorId: string,
-  actorRole: UserRole,
-): Promise<void> {
+export async function deleteJobUpdate(updateId: string, actor: ActorContext): Promise<void> {
   const existing = await prisma.jobUpdate.findUnique({
     where: { id: updateId },
-    select: { id: true, authorId: true },
+    select: { id: true, authorId: true, jobId: true },
   });
 
   if (!existing) {
     throw new HttpError(404, 'JOB_UPDATE_NOT_FOUND', 'Comentário não encontrado.');
   }
 
-  if (existing.authorId !== actorId && actorRole !== 'ADMIN') {
+  await ensureJobAccess(existing.jobId, actor);
+
+  if (existing.authorId !== actor.id && !isManagerRole(actor.role)) {
     throw new HttpError(
       403,
       'FORBIDDEN',
-      'Apenas o autor ou um administrador pode excluir este comentário.',
+      'Apenas o autor, gestor ou administrador pode excluir este comentário.',
     );
   }
 

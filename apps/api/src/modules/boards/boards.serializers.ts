@@ -6,6 +6,7 @@ import type {
   JobItem,
   JobStepItem,
   JobUpdateItem,
+  MyWorkJobItem,
 } from '@9board/shared';
 import type { Prisma } from '@prisma/client';
 
@@ -53,9 +54,32 @@ export const jobFullInclude = {
   },
 } satisfies Prisma.JobInclude;
 
+export const myWorkBoardSelect = {
+  id: true,
+  name: true,
+  color: true,
+} satisfies Prisma.BoardSelect;
+
+export const myWorkGroupSelect = {
+  id: true,
+  name: true,
+  color: true,
+} satisfies Prisma.BoardGroupSelect;
+
+export const myWorkJobInclude = {
+  ...jobFullInclude,
+  board: {
+    select: myWorkBoardSelect,
+  },
+  group: {
+    select: myWorkGroupSelect,
+  },
+} satisfies Prisma.JobInclude;
+
 export type JobStepPayload = Prisma.JobStepGetPayload<{ include: typeof jobStepInclude }>;
 export type JobUpdatePayload = Prisma.JobUpdateGetPayload<{ include: typeof jobUpdateInclude }>;
 export type JobFullPayload = Prisma.JobGetPayload<{ include: typeof jobFullInclude }>;
+export type MyWorkJobPayload = Prisma.JobGetPayload<{ include: typeof myWorkJobInclude }>;
 
 export type BoardWithCountPayload = Prisma.BoardGetPayload<{
   include: {
@@ -137,6 +161,14 @@ export function serializeJob(job: JobFullPayload): JobItem {
     updatedAt: job.updatedAt.toISOString(),
     steps: job.steps.map(serializeJobStep),
     updatesCount: job._count.updates,
+  };
+}
+
+export function serializeMyWorkJob(job: MyWorkJobPayload): MyWorkJobItem {
+  return {
+    ...serializeJob(job),
+    board: job.board,
+    group: job.group,
   };
 }
 

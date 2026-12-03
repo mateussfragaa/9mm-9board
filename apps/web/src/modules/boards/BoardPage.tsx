@@ -1,12 +1,13 @@
-import type {
-  BoardDetail,
-  BoardSummary,
-  BoardUserSummary,
-  BulkJobsBody,
-  JobItem,
-  JobPriority,
-  JobStatus,
-  JobStepItem,
+import {
+  isManagerRole,
+  type BoardDetail,
+  type BoardSummary,
+  type BoardUserSummary,
+  type BulkJobsBody,
+  type JobItem,
+  type JobPriority,
+  type JobStatus,
+  type JobStepItem,
 } from '@9board/shared';
 import {
   closestCorners,
@@ -26,6 +27,7 @@ import {
 import { arrayMove, sortableKeyboardCoordinates } from '@dnd-kit/sortable';
 import { FolderPlus, Loader2, RotateCcw, SearchX } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useAuth } from '../../features/auth';
 import { ConfirmModal } from '../../features/admin/components/ConfirmModal';
 import { ApiError } from '../../lib/api';
 import {
@@ -93,6 +95,8 @@ export function BoardPage({
   onBoardSummaryUpdated,
   onFallbackToFirstBoard,
 }: BoardPageProps) {
+  const { user: currentUser } = useAuth();
+  const canManageStructure = isManagerRole(currentUser?.role);
   const [board, setBoard] = useState<BoardDetail | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -225,13 +229,15 @@ export function BoardPage({
             }
           : prev,
       );
-      void updateBoardGroup(firstGroup.id, { isCollapsed: false }).catch(() => undefined);
+      if (canManageStructure) {
+        void updateBoardGroup(firstGroup.id, { isCollapsed: false }).catch(() => undefined);
+      }
     }
     setTimeout(() => {
       firstQuickAddInputRef.current?.focus();
       firstQuickAddInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }, 50);
-  }, [focusQuickAddSignal, board, groupBy, pushToast]);
+  }, [focusQuickAddSignal, board, groupBy, canManageStructure, pushToast]);
 
   const sections = useMemo(() => {
     if (!board) return [];
@@ -387,10 +393,12 @@ export function BoardPage({
       ),
     });
 
-    void updateBoardGroup(section.id, { isCollapsed: nextCollapsed }).catch((err: unknown) => {
-      setBoard(snapshot);
-      pushToast('error', getErrorMessage(err, 'Erro ao salvar estado do grupo.'));
-    });
+    if (canManageStructure) {
+      void updateBoardGroup(section.id, { isCollapsed: nextCollapsed }).catch((err: unknown) => {
+        setBoard(snapshot);
+        pushToast('error', getErrorMessage(err, 'Erro ao salvar estado do grupo.'));
+      });
+    }
   }
 
   function handleUpdateGroup(groupId: string, patch: { name?: string; color?: string }) {
@@ -474,6 +482,16 @@ export function BoardPage({
       -1,
     );
 
+    const optimisticAssignee =
+      !canManageStructure && currentUser
+        ? {
+            id: currentUser.id,
+            name: currentUser.name,
+            email: currentUser.email,
+            avatarUrl: currentUser.avatarUrl,
+          }
+        : null;
+
     const optimisticJob: JobItem = {
       id: tempId,
       boardId: board.id,
@@ -482,14 +500,14 @@ export function BoardPage({
       description: null,
       status: inferredStatus,
       priority: 'MEDIUM',
-      assigneeId: null,
-      assignee: null,
+      assigneeId: optimisticAssignee?.id ?? null,
+      assignee: optimisticAssignee,
       sectorId: null,
       sector: null,
       startDate: null,
       dueDate: null,
       position: maxPos + 1,
-      createdById: board.createdById,
+      createdById: currentUser?.id ?? board.createdById,
       createdAt: nowIso,
       updatedAt: nowIso,
       steps: [],
@@ -1246,6 +1264,7 @@ export function BoardPage({
         groupBy={groupBy}
         totalJobsCount={totalJobsCount}
         filteredJobsCount={filteredJobsCount}
+        canManageStructure={canManageStructure}
         onUpdateBoard={handleUpdateBoard}
         onFiltersChange={setFilters}
         onGroupByChange={setGroupBy}
@@ -1259,18 +1278,21 @@ export function BoardPage({
             Este board ainda não possui grupos
           </h3>
           <p className="mt-1 max-w-sm text-xs text-[#9CA3AF]">
-            Crie seções para organizar os jobs da pauta, como “A Fazer”, “Em Produção” e
-            “Concluído”.
+            {canManageStructure
+              ? 'Crie seções para organizar os jobs da pauta, como “A Fazer”, “Em Produção” e “Concluído”.'
+              : 'Aguarde um administrador ou gestor criar os grupos deste board.'}
           </p>
-          <button
-            type="button"
-            onClick={() => {
-              handleCreateGroup('A Fazer', '#579BFC');
-            }}
-            className="mt-4 rounded-lg bg-[#FACC15] px-4 py-2 text-xs font-semibold text-[#0E1012] hover:bg-[#EAB308]"
-          >
-            Criar primeiro grupo
-          </button>
+          {canManageStructure && (
+            <button
+              type="button"
+              onClick={() => {
+                handleCreateGroup('A Fazer', '#579BFC');
+              }}
+              className="mt-4 rounded-lg bg-[#FACC15] px-4 py-2 text-xs font-semibold text-[#0E1012] hover:bg-[#EAB308]"
+            >
+              Criar primeiro grupo
+            </button>
+          )}
         </div>
       ) : sections.length === 0 && filtersActive ? (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-[#26292E] bg-[#16181A]/60 px-6 py-14 text-center">
@@ -1326,6 +1348,7 @@ export function BoardPage({
                 expandedJobIds={expandedJobIds}
                 selectedJobIds={selectedJobIds}
                 isDndEnabled={isDndEnabled}
+                canManageStructure={canManageStructure}
                 quickAddInputRef={
                   index === 0 && section.isRealGroup
                     ? (el) => {

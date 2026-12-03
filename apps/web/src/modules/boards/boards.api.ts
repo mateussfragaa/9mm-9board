@@ -16,6 +16,7 @@ import type {
   ListBoardsResponse,
   ListJobUpdatesResponse,
   ListWorkspaceUsersResponse,
+  MyWorkResponse,
   UpdateBoardBody,
   UpdateBoardGroupBody,
   UpdateJobBody,
@@ -186,6 +187,12 @@ export async function deleteJobUpdate(updateId: string): Promise<undefined> {
   return apiClient<undefined>(`/updates/${encodeURIComponent(updateId)}`, {
     method: 'DELETE',
   });
+}
+
+// --- My Work ---
+
+export async function getMyWork(): Promise<MyWorkResponse> {
+  return apiClient<MyWorkResponse>('/my-work');
 }
 
 // --- Workspace Users ---
